@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import sqlite3
 import struct
+import subprocess
+import sys
 
 import pytest
 
@@ -21,6 +23,9 @@ def cards(tmp_path):
         db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(101,3,1,7,33,100)")  # artwork of card 1
         db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(200,3,0,9,?,5000)", (0x41,))  # fusion
         db.executemany("INSERT INTO texts VALUES(?,?)", [(i, f"card {i}") for i in (*range(1, 31), 101, 200)])
+        # A second printing of Albaz, a different card treated as Albaz, and artwork of that card.
+        db.executemany("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(?,3,?,0,33,1800)",
+                       [(68468459, 0), (68468460, 68468459), (73819701, 68468459), (73819702, 73819701)])
     return decks.load_cards(path)
 
 
@@ -53,6 +58,35 @@ def test_legal_deck_and_icon(cards, environment):
 def test_illegal_decks(cards, environment, change, word):
     problems = decks.check(change, environment, cards)
     assert any(word in zh and en.isascii() and ja not in (zh, en) for zh, en, ja in problems)
+
+
+def test_albaz_limits_in_md(cards):
+    md = decks.load_environment(Path(__file__).resolve().parents[1] / "environments/md-2026-12-04.json")
+    albaz, art, white = 68468459, 68468460, 73819701
+    # Use only the relevant MD rules with the fixture's filler cards.
+    md = replace(md, pool=md.pool.union(LEGAL))
+    assert decks.check(deck(LEGAL + [albaz] * 3), md, cards) == []
+    assert decks.check(deck(LEGAL + [albaz, art, white]), md, cards) == []
+    assert "73819701, the limit is 1" in decks.check(deck(LEGAL + [white, white]), md, cards)[0][1]
+    assert "68468459, the limit is 3" in decks.check(deck(LEGAL + [albaz, art, art, white]), md, cards)[0][1]
+
+
+def test_build_environment_keeps_same_name_limits_separate(cards, tmp_path):
+    source = tmp_path / "cards.json"
+    source.write_text(json.dumps([{"konamiID": code, "release": "2026-01-01", "banStatus": status}
+                                  for code, status in [(68468460, "Limited 2"), (73819701, "Limited 1"), (73819702, "Limited 1")]]))
+    out = tmp_path / "generated.json"
+    tool = Path(__file__).resolve().parents[1] / "tools/build_environment.py"
+    subprocess.run([sys.executable, tool, "md", "--cards", tmp_path / "cards.cdb", "--md-cards", source,
+                    "--out", out, "--id", "t", "--label", "MD", "--list-name", "l",
+                    "--as-of", "2026-12-22", "--effective", "2026-12-04"], check=True)
+    md = decks.load_environment(out)
+    assert md.limits == {68468459: 2, 73819701: 1}
+    md = replace(md, pool=md.pool.union(LEGAL))
+    assert decks.check(deck(LEGAL + [68468459, 68468460, 73819701]), md, cards) == []
+    assert decks.check(deck(LEGAL + [68468459, 68468460, 68468460]), md, cards)
+    assert decks.check(deck(LEGAL + [73819702]), md, cards) == []
+    assert "73819701, the limit is 1" in decks.check(deck(LEGAL + [73819701, 73819702]), md, cards)[0][1]
 
 
 def test_ydk():

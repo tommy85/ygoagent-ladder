@@ -31,6 +31,12 @@ class Card:
     series: tuple = ()  # full series numbers, and the wider series each belongs to
 
 
+def limit_code(code, base):
+    """Only alternate artwork shares a banlist entry. Other aliases share the three-copy rule."""
+    # Same artwork test as ladder_sdk/_client/netduel/cards.py, including Black Luster Soldier.
+    return base if code != 5405695 and abs(code - base) < 20 else code
+
+
 def load_cards(path):
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
         rows = db.execute("SELECT d.id, d.alias, d.type, d.setcode, d.atk, t.name FROM datas d "
@@ -108,12 +114,21 @@ def check(deck, environment, cards):
                                  f"the engine has no script for card {code} yet, so it cannot be used", f"カード {code} はエンジンのスクリプトが未対応のため、まだ使えません"))
             if bool(card.type & EXTRA_TYPES) != (section == "extra"):
                 problems.append((f"{card.name}（{code}）放错了主卡组或额外卡组", f"card {code} is in the wrong section", f"カード {code} の入れる場所（メイン／エクストラ）が違います"))
-            copies[card.base] += 1
-    for base, count in copies.items():
-        allowed = environment.limits.get(base, 3)
+            copies[limit_code(code, card.base)] += 1
+
+    def check_limit(base, count, allowed):
         if count > allowed:
             name = cards[base].name if base in cards else base
             problems.append((f"{name}（{base}）放了 {count} 张，最多 {allowed} 张", f"{count} copies of card {base}, the limit is {allowed}", f"カード {base} が {count} 枚あります（{allowed} 枚まで）"))
+
+    names = Counter()
+    for code, count in copies.items():
+        # Resolve the name after merging artworks, including artwork of a rule-name alias.
+        names[cards[code].base if code in cards else code] += count
+        if code in environment.limits:
+            check_limit(code, count, environment.limits[code])
+    for base, count in names.items():
+        check_limit(base, count, 3)
     return list(dict.fromkeys(problems))
 
 

@@ -12,6 +12,9 @@ import re
 import sqlite3
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ladder_server.decks import limit_code  # noqa: E402
+
 TOKEN = 0x4000
 STATUS = {"Forbidden": 0, "Limited 1": 1, "Limited 2": 2}
 # Rows whose passcode the source has wrong or leaves out.
@@ -74,21 +77,23 @@ def main():
     pool, limits, unresolved = (ocg if args.ladder == "ocg" else md)(args, cards)
     base = lambda code: cards[code][1] if code in cards else code
     merged = {}
-    for code, count in limits.items():  # one entry per name; artworks must agree
-        if merged.setdefault(base(code), count) != count:
-            raise SystemExit(f"conflicting limits for {base(code)}")
+    for code, count in limits.items():  # alternate artworks must agree
+        printed = limit_code(code, base(code))
+        if merged.setdefault(printed, count) != count:
+            raise SystemExit(f"conflicting limits for {printed}")
     files = [args.cards, *filter(None, [args.lflist]), *args.md_cards]
+    pool_codes = {base(code) for code in pool}
     value = {
         "schema": "agent_ladder_environment/1", "id": args.id, "ladder": args.ladder, "label": args.label,
         "list_name": args.list_name, "effective": args.effective, "as_of": args.as_of, "sources": args.source,
         "source_sha256": {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in files},
         "unresolved": sorted(unresolved), "limits": {str(k): merged[k] for k in sorted(merged)},
-        "pool": sorted({base(code) for code in pool}),
+        "pool": sorted(pool_codes),
     }
     args.out.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     counts = {n: sum(v == n for v in merged.values()) for n in (0, 1, 2)}
     print(json.dumps({"out": str(args.out), "pool": len(value["pool"]), "limits": counts,
-                      "limits outside the pool": sum(k not in set(value["pool"]) for k in merged),
+                      "limits outside the pool": sum(base(k) not in pool_codes for k in merged),
                       "unresolved": unresolved}, ensure_ascii=False))
 
 
