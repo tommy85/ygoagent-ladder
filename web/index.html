@@ -52,15 +52,20 @@ put(h,()=>{$('kind').onchange=e=>location.hash=L+'/decks'+(e.target.value&&'-'+e
 view.addEventListener('click',e=>{const a=e.target.closest('[data-deck]');if(a)fd=a.dataset.deck});
 
 const count=r=>{$('cnt').textContent=t('共 '+r.total+' 场',r.total+' matches', '全 '+r.total+' マッチ')};
-async function matches(quiet){if(quiet){const list=$('list'),a=fa,k=fd,q=new URLSearchParams();if(!list)return false;if(a)q.set('agent',a);if(k)q.set('deck',k);
-const mine=seq,r=await get('ladders/'+L+'/matches?'+q),ids=r.matches.map(m=>m.id);if(mine!==seq||a!==fa||k!==fd||!list.isConnected)return false;
-if(ids.join()!==list.dataset.top){list.querySelectorAll('[data-m]').forEach(x=>{if(+x.dataset.m>=ids.at(-1))x.remove()});if(ids.length)list.querySelector('.empty')?.remove();list.insertAdjacentHTML('afterbegin',r.matches.map(match).join(''));list.dataset.top=ids.join()}  // the newest 20 again, above what was loaded after them
+let drawn=new Map();  // the matches in the list as they were written
+async function matches(quiet){if(quiet){const list=$('list'),a=fa,k=fd,q=new URLSearchParams();if(!list)return matches();if(a)q.set('agent',a);if(k)q.set('deck',k);
+const mine=seq,r=await get('ladders/'+L+'/matches?'+q),now=new Map(r.matches.map(m=>[m.id,match(m)])),low=r.matches.at(-1)?.id;if(mine!==seq||a!==fa||k!==fd||!list.isConnected)return false;
+const had=new Map([...list.querySelectorAll('[data-m]')].map(x=>[+x.dataset.m,x]));
+// another filter's list after a failed change, or more new matches than one answer holds: there would be a gap, so the list is read afresh
+if(list.dataset.of!==a+'/'+k||had.size&&(!now.size||low>Math.max(...had.keys())))return matches();
+had.forEach((x,id)=>{if(id<low)return;const h=now.get(id);if(!h){x.remove();drawn.delete(id)}else if(h!==drawn.get(id)){x.outerHTML=h;drawn.set(id,h)}});  // voided since, or its replay came: what did not change stays as it is
+if(now.size)list.querySelector('.empty')?.remove();list.insertAdjacentHTML('afterbegin',r.matches.filter(m=>!had.has(m.id)).map(m=>(drawn.set(m.id,now.get(m.id)),now.get(m.id))).join(''));
 count(r);return}
 const d=await newest('ladders/'+L);
 view.innerHTML='<section class="panel"><div class="filters"><h2>'+t('比赛与录像','Matches and replays', 'マッチとリプレイ')+'</h2><label>Agent <select id="fa"><option value="">'+t('全部','All', 'すべて')+'</option>'+d.agents.filter(a=>a.games||a.unrated).map(r=>'<option value="'+r.id+'">'+esc(r.name)+' '+esc(r.version)+'</option>').join('')+'</select></label><label>'+t('卡组','Deck', 'デッキ')+' <select id="fd"><option value="">'+t('全部','All', 'すべて')+'</option>'+d.decks.map(([i,n])=>'<option value="'+i+'">'+esc(n[lang])+'</option>').join('')+'</select></label><span class="num pm" id="cnt"></span><a class="dl" id="zip" style="min-height:44px" download>'+t('打包下载录像','Download replays as zip', 'リプレイをまとめて保存')+'</a></div><div id="list"></div><button id="more" hidden>'+t('再看 20 场','Show 20 more', 'さらに 20 件')+'</button></section>';
 const a=$('fa'),k=$('fd');a.value=fa;k.value=fd;if(a.value!==fa)fa=a.value='';if(k.value!==fd)fd=k.value='';let last;
 const more=async fresh=>{const q=new URLSearchParams();if(fa)q.set('agent',fa);if(fd)q.set('deck',fd);$('zip').href='/api/ladders/'+L+'/replays.zip?'+q;$('zip').title=t('当前筛选出的全部比赛','all the matches listed here', '表示中の条件に合う全マッチ');if(!fresh&&last)q.set('before',last);
-const mine=seq,r=await get('ladders/'+L+'/matches?'+q);if(mine!==seq)return;if(fresh){$('list').innerHTML='';$('list').dataset.top=r.matches.map(m=>m.id).join()}last=r.matches.at(-1)?.id;$('list').insertAdjacentHTML('beforeend',r.matches.map(match).join('')||(fresh?'<p class="empty">'+t('没有符合条件的比赛。','No matches here.', '該当するマッチはありません。')+'</p>':''));count(r);$('more').hidden=r.matches.length<20};
+const mine=seq,r=await get('ladders/'+L+'/matches?'+q);if(mine!==seq)return;if(fresh){$('list').innerHTML='';$('list').dataset.of=fa+'/'+fd;drawn=new Map()}last=r.matches.at(-1)?.id;$('list').insertAdjacentHTML('beforeend',r.matches.map(m=>{const h=match(m);drawn.set(m.id,h);return h}).join('')||(fresh?'<p class="empty">'+t('没有符合条件的比赛。','No matches here.', '該当するマッチはありません。')+'</p>':''));count(r);$('more').hidden=r.matches.length<20};
 a.onchange=()=>{fa=a.value;more(1)};k.onchange=()=>{fd=k.value;more(1)};$('more').onclick=()=>more();await more(1)}
 
 function chart(el,h){const svg=el.querySelector('svg'),tip=el.querySelector('.tip'),W=el.clientWidth,H=280,l=44,r=12,top=14,b=30;let pts=h.filter(p=>p[2]<=260);if(pts.length<2)pts=h;if(pts.length<2){el.hidden=true;return}

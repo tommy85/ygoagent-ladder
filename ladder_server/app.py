@@ -484,11 +484,12 @@ class Ladder:
         """Seconds since this slot began to wait for an opponent, or since it may play again."""
         return now - max(self.queued[slot][1], self.limited.get(slot, 0))
 
-    def shuns(self, slot, entry, playing, now, queue):
+    def shuns(self, slot, entry, playing, now, queue, begin=False):
         """The entries this slot does not take yet, see pairing.shuns. Of the slots of an agent only the one that has
         waited longest holds out, so that an agent with several slots keeps one of them for whom it seldom meets and
         plays on with the others; and an agent does so once in pairing.COOL seconds, as one with a single slot plays
-        nothing meanwhile. queue: queue_now()."""
+        nothing meanwhile. queue: queue_now(). begin: this wait may be the one in which it holds out; else only a
+        wait in which it does so already counts, as for what a slot is told while it may not even play."""
         mine = [(self.waited(other, now), other) for other, (one, *_) in queue.items() if one["id"] == entry["id"]]
         if entry["sparring"] or self.wishes.get(slot) == "only" or not mine or max(mine)[1] != slot or max(mine)[0] >= pairing.FAIR:
             return frozenset()
@@ -499,7 +500,7 @@ class Ladder:
         shuns = pairing.shuns(self.store.lately(entry["id"], pairing.LATELY), around, max(mine)[0], meeting)
         began = max(self.queued[slot][1], self.limited.get(slot, 0))  # this wait of the slot
         if shuns and began != self.holds.get(entry["id"]):
-            if began - self.holds.get(entry["id"], -pairing.COOL) < pairing.COOL:
+            if not begin or began - self.holds.get(entry["id"], -pairing.COOL) < pairing.COOL:
                 return frozenset()
             self.holds[entry["id"]] = began
         return shuns
@@ -536,7 +537,7 @@ class Ladder:
                         load.get(entry["id"], 0), bool(entry["sparring"]), self.waited(slot, now),
                         pairing.SECOND if self.patient(slot, entry, playing[entry["season"]]) else pairing.PATIENCE,
                         self.wishes.get(slot, "auto"), held.get(entry["account"], 0), left,
-                        self.shuns(slot, entry, playing[entry["season"]], now, queue)))
+                        self.shuns(slot, entry, playing[entry["season"]], now, queue, begin=True)))
             tight = sum(not one.sparring for found in candidates.values() for one in found) > 2 * rooms
             pairs = []
             for number, found in candidates.items():

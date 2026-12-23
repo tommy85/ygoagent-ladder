@@ -1021,6 +1021,8 @@ def test_an_agent_holds_out_for_whom_it_has_met_less_of_late(world, monkeypatch)
         busy = (await t.pair(c, d))[0]["id"]
         one, two = await asyncio.gather(t.wait(a), t.wait(b))  # c and d are online, and a and b have not met them
         assert one["match"] is None and two["match"] is None and one["queue"]["holding"] == two["queue"]["holding"] == pairing.FAIR
+        waits = dict(t.ladder.holds)
+        assert set(waits) == {a["entry"], b["entry"]}
         for number in (1, 2):
             await t.event(busy, number, "a", GOOD)
         answers = await asyncio.gather(*(t.wait(x) for x in (a, b, c, d)))
@@ -1046,6 +1048,16 @@ def test_an_agent_holds_out_for_whom_it_has_met_less_of_late(world, monkeypatch)
         one, two = await asyncio.gather(t.wait(a), t.wait(b))
         assert one["match"] and one["match"]["id"] == two["match"]["id"] and time.monotonic() - started < 1.4
         assert again in [match["id"] for match in t.store.playing()]  # though c and d are there as before
+        # what a slot is told begins no such wait: one that is kept from playing by a limit would use up its agent's turn
+        t.store.void(one["match"]["id"], "admin")
+        del t.ladder.holds[a["entry"]]
+        before, entry = dict(t.ladder.holds), t.store.entry(a["entry"])
+        t.ladder.queued["x:probe"] = (entry, time.time() - 20, time.time())  # the slot of it that has waited longest
+        t.ladder.queued["y:probe"] = (t.store.entry(b["entry"]), time.time(), time.time())
+        assert t.ladder.queue("x:probe", entry)["holding"] == 0 and t.ladder.holds == before
+        assert t.ladder.shuns("x:probe", entry, t.ladder.running(entry["season"]), time.time(), t.ladder.queue_now(), begin=True) == {b["entry"]}
+        assert a["entry"] in t.ladder.holds and t.ladder.queue("x:probe", entry)["holding"] == pairing.FAIR
+        del t.ladder.queued["x:probe"], t.ladder.queued["y:probe"]
     scenario(world, body)
 
 
