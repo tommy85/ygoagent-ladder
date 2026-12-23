@@ -59,7 +59,14 @@ class Kinds:
     def text(self):
         """The rules in use, as text. Bytes of a file written by hand that are no UTF-8 are read as U+FFFD, so that such a
         file cannot keep the service from starting: it is refused or used like any other text."""
-        return (self.changed if self.changed.exists() else self.default).read_bytes().decode("utf-8", errors="replace")
+        written = (self.changed if self.changed.exists() else self.default).read_bytes()
+        try:
+            return written.decode("utf-8")
+        except UnicodeDecodeError as problem:
+            if getattr(self, "garbled", None) != written:  # said once for a file, not with every reading
+                LOG.error("the file of the deck types is no UTF-8 (%s at byte %d); what cannot be read is taken as U+FFFD", problem.reason, problem.start)
+                self.garbled = written
+            return written.decode("utf-8", errors="replace")
 
     def change(self, text):
         """Use other themes from now on; an empty text brings the default back."""
@@ -95,6 +102,8 @@ class Kinds:
                 "series": [int(code, 16) for code in theme.get("series", ())], "copies": int(theme.get("copies", 0)),
                 "without": set(theme.get("without", ())), "last": bool(theme.get("last")),
             } for theme in rules["themes"]]
+            for written in [theme["id"] for theme in themes] + [name for one in (*themes, *({"name": name} for name in names.values())) for name in one["name"].values()]:
+                written.encode("utf-8")  # half of a character pair, written as an escape, would pass here and fail where the types are stored
             if len({theme["id"] for theme in themes}) < len(themes) or any("+" in theme["id"] or theme["id"] == "other" for theme in themes):
                 raise ValueError('ids must differ, hold no + and not be "other"')
             if any(not (theme["need"] > 0 and raw.get("cards")) and not (theme["copies"] > 0 and theme["series"]) for theme, raw in zip(themes, rules["themes"])):

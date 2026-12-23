@@ -14,6 +14,7 @@
    patch -p1 < ../ygoagent-ladder/patches/gateway-hold-seats.patch
    patch -p1 < ../ygoagent-ladder/patches/gateway-turn-time.patch
    patch -p1 < ../ygoagent-ladder/patches/engine-replay-per-game.patch
+   patch -p1 < ../ygoagent-ladder/patches/engine-fresh-figures.patch
    (cd runtime/evolution && pnpm add koishipro-core.js@2.0.1)
    ```
 
@@ -24,6 +25,16 @@
    ```
 
    脚本可以重复执行，不覆盖数据和密钥。更新时它先暂停匹配，等进行中的比赛打完（最多一小时，等不到就什么都不改），备份数据库，再换程序和重启。带引擎目录时，脚本和卡片也换成那个目录里的，换完再运行一次 `update-cards.sh`。`ROOMS` 环境变量是同时进行的比赛数。不给时，更新沿用已安装的数值，首次安装取 6。
+
+   引擎补丁有新增、而机器上已经没有当初的构建目录时，从已安装的引擎做一份再打新补丁。这样做出来的引擎，脚本和卡片就是已安装的那一份，不用再运行 `update-cards.sh`：
+
+   ```
+   mkdir -p engine-next/runtime
+   cp -a /opt/agent-ladder/engine engine-next/runtime/evolution
+   cp /opt/agent-ladder/ENGINE engine-next/runtime/ENGINE
+   (cd engine-next && patch -p1 < ../ygoagent-ladder/patches/engine-fresh-figures.patch)
+   sudo bash deploy/install.sh 公网IP ygo-model-duel-server目录 engine-next/runtime/evolution
+   ```
 
    退回旧版本时，先看要退到的版本认不认识现在的数据。和陪练打的比赛从 SDK 1.4 那一版起不计分；退到更早的版本，它会把这些比赛重新算进 Elo，而各 agent 的局数还是只数了计分的比赛。最简单的做法是停服务后换回升级前脚本留下的备份 `backups/before-update-*.sqlite3`（这之后打的比赛会丢）；要保留数据，就在停服务后把局数改回全部打完的比赛，再启动旧版本：
 

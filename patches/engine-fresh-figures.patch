@@ -1,0 +1,28 @@
+--- a/runtime/evolution/dist/src/ygopro/ocgcore-worker/ocgcore.js
++++ b/runtime/evolution/dist/src/ygopro/ocgcore-worker/ocgcore.js
+@@ -630,6 +630,7 @@
+         const shouldRefreshFirst = message instanceof ygopro_msg_encode_1.YGOProMsgResponseBase && !isUpdateMessage(message);
+         if (shouldRefreshFirst) {
+             await this.refreshForMessage(message);
++            await this.refreshBeforeQuestion(message);
+         }
+         const sendToClients = options.sendToClient
+             ? new Set(Array.isArray(options.sendToClient) ? options.sendToClient : [options.sendToClient])
+@@ -655,6 +656,17 @@
+         const refreshZonePromises = zonesToRefresh.map((location) => this.refreshZone(location));
+         await Promise.all([...refreshCardPromises, ...refreshZonePromises]);
+     }
++    // Ladder: every question is asked on current figures. As in YGOPro, only the main and battle menus refreshed the
++    // field first; in the other questions an attack value that had changed meanwhile was still the old one.
++    async refreshBeforeQuestion(message) {
++        if ((message.getRequireRefreshZones?.() ?? []).length) {
++            return;
++        }
++        const location = ygopro_msg_encode_1.OcgcoreScriptConstants.LOCATION_MZONE | ygopro_msg_encode_1.OcgcoreScriptConstants.LOCATION_SZONE;
++        for (const player of [0, 1]) {
++            await this.refreshZone({ player, location });
++        }
++    }
+     async refreshSingleCard(request) {
+         if (!this.ocgcore) {
+             return;

@@ -12,6 +12,7 @@ from .text import say
 
 
 JOIN = 30  # seconds to get into the room; the server waits 90, so there is time to try again
+CONNECT = 8  # and for the connection itself: where one way through the network is dead, the next try may take another
 
 
 def keep_alive(sock):
@@ -79,10 +80,10 @@ class Agent:
 class Match:
     """Two games on one connection. The server starts the second game by itself."""
 
-    def __init__(self, assignment, module, cards, name, timeout=1800, finished=lambda result: None):
-        """finished(result) is called after each game."""
+    def __init__(self, assignment, module, cards, name, timeout=1800, finished=lambda result: None, joined=lambda: None):
+        """finished(result) is called after each game, joined() once the room is entered."""
         self.assignment, self.module, self.cards, self.name = assignment, module, cards, name
-        self.timeout, self.finished = timeout, finished
+        self.timeout, self.finished, self.joined = timeout, finished, joined
         self.played = assignment["played"]
         self.stream, self.left = None, False
         self.client = self._fresh()
@@ -96,7 +97,7 @@ class Match:
         name = "".join(c if ord(c) <= 0xFFFF else "?" for c in self.name)  # the protocol has 16 bits for a character
         client = NetDuelClient(
             self.assignment["host"], self.assignment["port"], name, deck["main"], deck["extra"],
-            agent, seed=random.getrandbits(32), timeout=JOIN, max_options=len(self.cards.cards),
+            agent, seed=random.getrandbits(32), timeout=CONNECT, max_options=len(self.cards.cards),
             card_pool=self.cards, password=self.assignment["code"], allow_match_mode=True,
             track_board=not agent.open, selection_parser=agent.answer if agent.open else None)
         client.ctx.full_phase_menu = True
@@ -173,6 +174,8 @@ class Match:
                     raise TimeoutError(say("进房超时", "joining the room timed out", "入室がタイムアウトしました") if joining else
                                        say("服务器很久没有消息", "the server has been silent for too long", "サーバーから長時間応答がありません")) from None
                 self._receive(op, payload)
+                if joining and self.client.host_info is not None:
+                    self.joined()
             deadline = time.monotonic() + 15
             while not self.over and time.monotonic() < deadline:  # the server records the replay from this connection
                 try:

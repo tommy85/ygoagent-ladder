@@ -165,7 +165,7 @@ def test_a_type_is_shown_with_one_card_whichever_deck_comes(cards, tmp_path):
             plain.change(json.dumps({"themes": [never]}))
 
 
-def test_a_database_without_a_card_of_the_rules_does_not_stop_the_service(cards, tmp_path):
+def test_a_database_without_a_card_of_the_rules_does_not_stop_the_service(cards, tmp_path, caplog):
     name = {"zh": "x", "en": "Beasts", "ja": "x"}
     text = json.dumps({"themes": [{"id": "beasts", "name": name, "cards": [404, 5], "need": 1}]})
     (tmp_path / "themes.json").write_text(text)
@@ -180,12 +180,23 @@ def test_a_database_without_a_card_of_the_rules_does_not_stop_the_service(cards,
     assert load().classify(deck([5]))[0] == "beasts"
     changed.write_bytes(b'{"themes": [\xff]}')  # written by hand, and no UTF-8
     assert load().classify(deck([5]))[0] == "beasts" and load().fingerprint() == load().fingerprint()
+    caplog.clear()
+    hand = load()
+    assert "\ufffd" in hand.text() and hand.text() == hand.text()
+    assert sum("no UTF-8" in record.getMessage() for record in caplog.records) == 1  # said, and once
     changed.unlink()
     rules = load()
     for never in ('{"themes": [], "note": "\ud800"}', '{"themes": ' + "[" * 200000 + "]" * 200000 + "}"):  # cannot be written; nested too deep to read
         with pytest.raises(decks.Refused):
             rules.change(never)
         assert not changed.exists() and rules.classify(deck([5]))[0] == "beasts"  # and the rules in use stay
+    for half in ('"id": "be\\ud800"', '"id": "beasts", "note": 1'):  # written as an escape, half a pair passes as text and could not be stored
+        escaped = '{"themes": [{%s, "name": {"zh": "x", "en": "Six\\ud800", "ja": "x"}, "cards": [5], "need": 1}]}' % half
+        with pytest.raises(decks.Refused):
+            rules.change(escaped)
+        assert not changed.exists() and rules.classify(deck([5]))[0] == "beasts"
+    with pytest.raises(decks.Refused):
+        rules.change('{"themes": [], "names": {"7": ["x", "Seven\\ud800", "x"]}}')
     assert decks.representative(deck([404, 405]), cards) == 404
 
 
@@ -245,3 +256,13 @@ def test_pairing():
     assert all(p[0] == "new" for p in picks)
     near = sum(p[1] == "near" for p in picks)
     assert 1700 < near < 2000  # mostly close, sometimes far
+    # an agent holds out for a while for whom it has met less of late than those who wait
+    assert pairing.shuns([2] * 10, {2, 3}, 0) == {2} and pairing.shuns([2, 2, 3, 2], {2, 3}, 0) == set()  # 3 more matches, not 2
+    assert pairing.shuns([2, 2, 2, 4, 4, 4, 5], {2, 3, 4, 5}, 0) == {2, 4}
+    assert pairing.shuns([2] * 10, {2, 3}, pairing.FAIR) == set()  # it has waited long enough
+    assert pairing.shuns([2] * 10, {2}, 0) == set() and pairing.shuns([], set(), 0) == set()  # nobody else is there
+    assert pairing.shuns([2] * 10, {2, 3}, 0, {3}) == set() and pairing.shuns([2] * 6 + [3], {2, 3, 4}, 0, {2}) == {2}  # whom it is playing, it need not wait for
+    shy = pairing.Waiting("shy", 1, 1, False, 1500, 0, waited=10 * pairing.SECOND, shuns=frozenset({2}))
+    assert pairing.choose([shy, w("y", 2, 2), spar], {}, rng) is None  # neither the one it shuns, nor the partner in its place
+    assert pairing.choose([w("y", 2, 2), spar, shy], {}, rng) is None  # whichever of the two comes first
+    assert {frozenset(pairing.choose([shy, w("y", 2, 2), w("z", 3, 3)], {}, rng)) for _ in range(50)} == {frozenset(("shy", "z")), frozenset(("y", "z"))}

@@ -297,6 +297,58 @@ def test_network_trouble_is_waited_out(monkeypatch, tmp_path):
     assert ladder.card_database(tmp_path) == "cards.cdb" and len(slept) == 4
 
 
+def test_a_broken_connection_is_taken_up_again_and_said_so(monkeypatch):
+    said, waits, plays = [], [], []
+    monkeypatch.setattr(command, "log", said.append)
+    monkeypatch.setattr("ladder_sdk.text.LANGUAGE", "en")
+    assignment = {"id": 7, "deck": {"name": "d"}}
+    answers = [{"match": assignment}] * 4 + [{"match": None, "season": "closed"}]
+
+    class Match:
+        def __init__(self, match, module, cards, name, finished, joined):
+            self.joined = joined
+
+        def play(self, waiting):
+            plays.append(len(plays))
+            if plays[-1] in (0, 1):
+                raise TimeoutError("silent")  # twice in a row: the second try comes later than the first
+            self.joined()
+            if plays[-1] == 2:
+                raise ConnectionError("reset")  # after it was in again, the tries begin anew
+
+    monkeypatch.setattr(duel, "Match", Match)
+    seats = command.Seats(["s"])
+    seats.stop = SimpleNamespace(is_set=lambda: False, wait=waits.append, set=lambda: None)
+    command.play_slot(SimpleNamespace(wait=lambda *_: answers.pop(0)), SimpleNamespace(name="x", sparring="auto"), 1, lambda: "deck", None, None, "s", seats)
+    assert waits == [command.AGAIN[0], command.AGAIN[1], command.AGAIN[0]] and command.AGAIN[0] <= 2 and list(command.AGAIN) == sorted(command.AGAIN)
+    assert ["again" in line for line in said] == [False, True, True, True, True, True, False]  # the match; broken twice; in again; broken; in again; the season
+    assert "leave the program running" in said[1] and "connected again" in said[3] and "connected again" not in said[2]
+
+
+def test_the_room_tells_once_that_it_was_entered(monkeypatch):
+    told, frames = [], [1, 2, 3]
+
+    class Stream:
+        sock = SimpleNamespace(setsockopt=lambda *option: None)
+
+        def recv(self, timeout):
+            if not frames:
+                raise ConnectionError("over")
+            return frames.pop(0), b""
+
+        def close(self):
+            pass
+
+    match = duel.Match({"id": 1, "host": "", "port": 0, "code": "c", "games": 2, "played": 0, "goes_first": True,
+                        "deck": {"name": "d", "main": [1], "extra": []}},
+                       SimpleNamespace(choose=lambda state: 0), SimpleNamespace(cards={}), "x", joined=lambda: told.append(len(frames)))
+    monkeypatch.setattr(match.client, "connect", lambda: setattr(match.client, "stream", Stream()))
+    monkeypatch.setattr(match, "_receive", lambda op, payload: op == 2 and setattr(match.client, "host_info", object()))
+    with pytest.raises(ConnectionError):
+        match.play()
+    assert told == [1]  # with the message that lets it in, not before and not again
+
+
 def test_every_request_tells_the_version_of_the_sdk(monkeypatch):
     seen = []
     monkeypatch.setattr(lobby.urllib.request, "urlopen", lambda request, **_: seen.append(request.get_header("X-ladder-sdk")) or io.BytesIO(b"{}"))
@@ -343,6 +395,8 @@ def test_the_queue_says_what_the_choice_about_the_partner_means(monkeypatch):
     command.Queue("never")(empty)
     assert "sparring partner is playing others or is offline" in said[0] and "the sparring partner comes next (not rated)" in said[1]
     assert "no other participant is waiting" in said[2] and "(not rated)" in said[2] and "other participants are playing" in said[3]
+    command.Queue()(empty | {"others": 1, "holding": 30})  # since server 1.7: somebody waits, and this slot does not take it yet
+    assert "holding out up to 30 s" in said[4]
 
 
 def test_check_tells_about_the_decks(monkeypatch, tmp_path, capsys):

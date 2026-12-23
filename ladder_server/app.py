@@ -40,6 +40,10 @@ REASONS = {0: "surrender", 1: "lp", 2: "deckout", 3: "timeout"}
 ART = "https://images.ygoprodeck.com/images/cards_cropped/{}.jpg"
 Z95 = 1.96
 PLACED = 30  # games before an agent gets a rank
+# An agent that has finished no rated match for so long holds no rank until it finishes one. A changed model comes as a
+# new version, so most versions stop playing one day, and what the decay takes from them in a season is little: they
+# would stay where they were, above the versions that play.
+IDLE = 3 * 86400
 PLACED_DECK = 10  # and before it gets one with a deck type
 WISHES = ("never", "only")  # what a waiting slot may ask for instead of the usual: no sparring partner, or nobody else
 OTHER = {"a": "b", "b": "a"}
@@ -130,6 +134,7 @@ class Ladder:
         self.waiting = {}  # slot: (entry, deck, slot, future)
         self.queued = {}  # slot: (entry, waiting since, last seen), across the many requests of one wait
         self.limited = {}  # slot: when it was last kept from a match by the limit of its key or agent
+        self.holds = {}  # entry: when the wait began in which it last held out for an opponent it seldom meets
         self.sparred = {}  # slot whose last match was against a sparring partner: when somebody it could wait for was last playing
         self.quiet_until = 0  # after a message to the administrator failed
         self.opening = {}  # slot: the future of the match whose room is being opened
@@ -416,8 +421,10 @@ class Ladder:
         now, wish = self.queue_now(), self.wishes.get(slot)
         others = [(name, other) for name, (other, *_) in now.items() if name != slot and other["season"] == entry["season"]]
         playing = self.running(entry["season"])
+        shuns = self.shuns(slot, entry, playing, time.time(), now) if slot in now else ()
         return {"waited": round(time.time() - now[slot][1]) if slot in now else 0,
                 "others": sum(wish != "only" and self.wishes.get(name) != "only" and self.fits(entry, other) for name, other in others),
+                "holding": pairing.FAIR if any(self.wishes.get(name) != "only" and other["id"] in shuns for name, other in others) else 0,
                 "sparring": any(other["sparring"] for _, other in others) and wish != "never"
                 and (wish == "only" or not self.patient(slot, entry, playing)),
                 "busy": wish != "only" and self.busy(entry, playing), "playing": len(playing), "paused": self.switch("PAUSE"),
@@ -473,6 +480,30 @@ class Ladder:
             return pairing.PER_KEY
         return min(pairing.PER_KEY - held.get(entry["account"], 0), pairing.PER_AGENT - load.get(entry["id"], 0))
 
+    def waited(self, slot, now):
+        """Seconds since this slot began to wait for an opponent, or since it may play again."""
+        return now - max(self.queued[slot][1], self.limited.get(slot, 0))
+
+    def shuns(self, slot, entry, playing, now, queue):
+        """The entries this slot does not take yet, see pairing.shuns. Of the slots of an agent only the one that has
+        waited longest holds out, so that an agent with several slots keeps one of them for whom it seldom meets and
+        plays on with the others; and an agent does so once in pairing.COOL seconds, as one with a single slot plays
+        nothing meanwhile. queue: queue_now()."""
+        mine = [(self.waited(other, now), other) for other, (one, *_) in queue.items() if one["id"] == entry["id"]]
+        if entry["sparring"] or self.wishes.get(slot) == "only" or not mine or max(mine)[1] != slot or max(mine)[0] >= pairing.FAIR:
+            return frozenset()
+        online = {one["id"]: one for other, (one, *_) in queue.items() if self.wishes.get(other) != "only"}
+        online |= {one["id"]: one for a, b, keen in playing for one in (a, b) if one["id"] != keen}
+        meeting = {one["id"] for a, b, _ in playing if entry["id"] in (a["id"], b["id"]) for one in (a, b)}
+        around = {number for number, one in online.items() if one["season"] == entry["season"] and self.fits(entry, one)}
+        shuns = pairing.shuns(self.store.lately(entry["id"], pairing.LATELY), around, max(mine)[0], meeting)
+        began = max(self.queued[slot][1], self.limited.get(slot, 0))  # this wait of the slot
+        if shuns and began != self.holds.get(entry["id"]):
+            if began - self.holds.get(entry["id"], -pairing.COOL) < pairing.COOL:
+                return frozenset()
+            self.holds[entry["id"]] = began
+        return shuns
+
     def held(self):
         return self.switch("PAUSE") or time.time() < self.held_until
 
@@ -495,15 +526,17 @@ class Ladder:
             if rooms <= 0:
                 break
             candidates, playing = {number: [] for number in seasons}, {number: self.running(number) for number in seasons}
+            queue = self.queue_now()
             for slot, (entry, deck, _, future) in self.waiting.items():
                 left = self.left(entry, load, held)
                 if left > 0 and entry["season"] in seasons and not future.done() and self.resting.get(slot, 0) <= now:
                     games = self.store.one("SELECT games FROM entries WHERE id=?", entry["id"])["games"]
                     candidates[entry["season"]].append(pairing.Waiting(
                         slot, entry["id"], entry["account"], bool(entry["internal"]), self.store.strength(entry["id"], deck["kind"]), games,
-                        load.get(entry["id"], 0), bool(entry["sparring"]), now - max(self.queued[slot][1], self.limited.get(slot, 0)),
+                        load.get(entry["id"], 0), bool(entry["sparring"]), self.waited(slot, now),
                         pairing.SECOND if self.patient(slot, entry, playing[entry["season"]]) else pairing.PATIENCE,
-                        self.wishes.get(slot, "auto"), held.get(entry["account"], 0), left))
+                        self.wishes.get(slot, "auto"), held.get(entry["account"], 0), left,
+                        self.shuns(slot, entry, playing[entry["season"]], now, queue)))
             tight = sum(not one.sparring for found in candidates.values() for one in found) > 2 * rooms
             pairs = []
             for number, found in candidates.items():
@@ -798,8 +831,12 @@ class Ladder:
              "replay": bool(g["replay_sha256"]) and row["id"] // replays.FOLDER not in gone,
              "archived": bool(g["replay_sha256"]) and row["id"] // replays.FOLDER in gone} for g in row["games"]]} for row in rows]
 
+    def idle_before(self, season):
+        """Whose last rated match ended before this holds no rank. A season that is over stays as it ended."""
+        return (season["closed"] or time.time()) - IDLE
+
     def entries(self, where, *values):
-        return self.store.all("SELECT e.id, e.elo, e.error, e.games, g.name, g.version, c.name AS player, c.sparring FROM entries e "
+        return self.store.all("SELECT e.id, e.elo, e.error, e.games, e.off, e.last, e.created, g.name, g.version, c.name AS player, c.sparring FROM entries e "
                               f"JOIN agents g ON g.id=e.agent JOIN accounts c ON c.id=g.account WHERE {where}", *values)
 
     def people(self, ids):
@@ -859,9 +896,14 @@ class Ladder:
         waiting = {entry["id"] for entry, *_ in self.waiting.values()}
         playing = [m for m in self.store.playing() if m["season"] == season["id"]]
         busy = {m[side] for m in playing for side in "ab"}
-        agents, unrated = [], self.store.unrated(season["id"])
-        for row in self.entries("e.season=? ORDER BY e.games=0, e.elo DESC", season["id"]):  # who has no rated game has no Elo to stand by
-            if not row["games"] and row["id"] not in waiting | busy | set(unrated):
+        agents, unrated, since = [], self.store.unrated(season["id"]), self.idle_before(season)
+        idle = self.store.one("SELECT COUNT(*) AS n FROM entries WHERE season=? AND off IS NULL AND games>0 AND last<?", season["id"], since)["n"]
+        resting = self.entries("e.season=? AND e.off IS NULL AND e.games>0 AND e.last<? ORDER BY e.last DESC LIMIT 50", season["id"], since)
+        # those with a rank first: who is still being placed has an Elo of a few games, which may be the highest. Who has no
+        # rated game has no Elo to stand by; whom the administrator took off the board is not listed, nor who plays no more
+        for row in self.entries("e.season=? AND e.off IS NULL AND (e.games=0 OR e.last>=?) ORDER BY e.games=0, e.games<?, e.elo DESC", season["id"], since, PLACED):
+            # without a rated game it is listed while it is online, and for those days if it played the partner
+            if not row["games"] and row["id"] not in waiting | busy and (row["id"] not in unrated or row["created"] < since):
                 continue
             played = results.get(row["id"], {})
             count = lambda deck: played[deck["kind"]]["first"][2] + played[deck["kind"]]["second"][2] if deck["kind"] in played else 0
@@ -876,7 +918,7 @@ class Ladder:
         return {
             "list": environment.effective, "season": season["number"], "status": season["status"],
             "ends": season["ends"], "engine": self.engine, "matches": total, "playing": len(playing), "first_edge": round(season["first_edge"], 1),
-            "decay": season["decay"], "agents": agents, "limits": {"key": pairing.PER_KEY, "agent": pairing.PER_AGENT},
+            "decay": season["decay"], "agents": agents, "idle": {"days": IDLE // 86400, "count": idle, "agents": [self.agent_view(row) for row in resting]}, "limits": {"key": pairing.PER_KEY, "agent": pairing.PER_AGENT},
             "latest": self.match_views(latest)[0] if latest else None,
             "decks": [[kind["kind"], kind["name"]] for kind in kinds.values()]}
 
@@ -885,16 +927,21 @@ class Ladder:
         kinds = self.deck_types(season["id"])
         for kind in kinds.values():
             kind |= {"first": [0, 0, 0], "second": [0, 0, 0], "agents": 0}
-        ratings = self.store.all("SELECT r.* FROM entry_ratings r JOIN entries e ON e.id=r.entry WHERE e.season=? ORDER BY r.elo DESC", season["id"])
+        ratings = self.store.all("SELECT r.*, e.off IS NOT NULL OR e.last<? AS off FROM entry_ratings r JOIN entries e ON e.id=r.entry WHERE e.season=? ORDER BY r.elo DESC",
+                                 self.idle_before(season), season["id"])
         people, results, ranks = self.people({row["entry"] for row in ratings}), self.store.results(season["id"]), []
         for row in ratings:
             kind, result = kinds[row["kind"]], results[row["entry"], row["kind"]]
-            kind["agents"] += 1
             for side in ("first", "second"):
                 kind[side] = [total + more for total, more in zip(kind[side], result[side])]
+            if row["off"]:  # off the board, or it plays no more: its games stay in what is known of the deck type
+                continue
+            kind["agents"] += 1
             ranks.append({"agent": people[row["entry"]], "kind": row["kind"], "elo": round(row["elo"], 1), "error": round(Z95 * row["error"], 1),
                           **result, "placed": result["first"][2] + result["second"][2] >= PLACED_DECK})
-        return {"decks": list(kinds.values()), "ranks": ranks}
+        for kind in kinds.values():  # as with agents: a type of a few games has a rating that says little, and comes after the others
+            kind["placed"] = kind["first"][2] + kind["second"][2] >= PLACED_DECK
+        return {"decks": sorted(kinds.values(), key=lambda kind: not kind["placed"]), "ranks": ranks}
 
     async def match_list(self, request):
         season = self.season_or_404(request)
@@ -911,7 +958,9 @@ class Ladder:
             return error(404, "没有这个 agent", "no such agent", "このエージェントはありません")
         own, opponents = self.store.breakdown(season["id"], number)
         people = self.people(opponents)
-        better = self.store.one("SELECT COUNT(*) AS n FROM entries WHERE season=? AND games>=? AND elo>?", season["id"], PLACED, row["elo"])["n"]
+        since = self.idle_before(season)
+        idle = bool(row["games"]) and (row["last"] or 0) < since
+        better = self.store.one("SELECT COUNT(*) AS n FROM entries WHERE season=? AND games>=? AND elo>? AND off IS NULL AND last>=?", season["id"], PLACED, row["elo"], since)["n"]
         _, recent = self.store.matches(season["id"], number, limit=10)
         history = self.store.history(number)
         step = max(1, len(history) // 400)
@@ -922,7 +971,8 @@ class Ladder:
                      for row in self.store.all("SELECT * FROM entry_ratings WHERE entry=?", number)}
         played = lambda item: -(item[1]["first"][2] + item[1]["second"][2])
         return web.json_response({
-            **self.agent_view(row), "rank": better + 1 if row["games"] >= PLACED else None, "history": points,
+            **self.agent_view(row), "rank": better + 1 if row["games"] >= PLACED and not row["off"] and not idle else None, "off": bool(row["off"]),
+            "idle": idle and IDLE // 86400, "history": points,
             "unrated": self.store.unrated(season["id"], number).get(number, 0),
             "decks": [{"deck": kinds[k], **strengths[k], **v} for k, v in sorted(own.items(), key=played)],
             "opponents": [{"agent": people[k], **v} for k, v in sorted(opponents.items(), key=played)],

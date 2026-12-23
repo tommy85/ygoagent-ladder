@@ -75,6 +75,9 @@ class Picker:
         return self.decks[index]["digest"]
 
 
+AGAIN = (1, 2, 3, 5, 5, 10, 10, 15, 30)  # seconds before each further try to get back into a match: soon at first, as a new connection often gets through where the old one is stuck
+
+
 class Queue:
     """Says why no match comes: at the first answer, whenever the reason changes, and every five minutes."""
 
@@ -83,7 +86,8 @@ class Queue:
 
     def __call__(self, queue):
         limit = queue.get("limit")  # since SDK 1.6: the key or the agent plays as many matches as it may
-        reason = queue["paused"], bool(queue["others"]), queue["sparring"], queue["busy"], bool(limit)
+        holding = queue.get("holding")  # since SDK 1.7: seconds it waits at most for an opponent it has met less of late than those who wait
+        reason = queue["paused"], bool(queue["others"]), queue["sparring"], queue["busy"], bool(limit), bool(holding)
         if reason == self.said and time.monotonic() < self.until:
             return
         self.said, self.until = reason, time.monotonic() + 300
@@ -98,6 +102,9 @@ class Queue:
                     else f"this agent is playing {most} matches, the most it may at once; the next starts when one ends"),
                    (f"このキーは同時に行える上限の {most} マッチを対戦中です。1 つ終わると次が始まります" if whose
                     else f"このエージェントは同時に行える上限の {most} マッチを対戦中です。1 つ終わると次が始まります"))
+        elif holding:
+            why = (f"在等的选手最近遇到得多，先等最近少遇到的对手，最多 {holding} 秒", f"those who wait were met often of late; holding out up to {holding} s for an opponent met less",
+                   f"待機中の相手とは最近よく対戦しているため、対戦の少ない相手を最大 {holding} 秒待ちます")
         elif queue["others"]:
             why = f"另有 {queue['others']} 个 agent 在等，正在安排房间", f"{queue['others']} more waiting, a room comes next", f"ほかに {queue['others']} 体が待機中です。ルームを準備しています"
         elif queue["sparring"] and self.sparring == "only":
@@ -227,8 +234,14 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
             log(say(f"第 {number} 场：{outcome[0]}，{result.turns} 回合", f"match {number}: {outcome[1]} in {result.turns} turns",
                     f"第 {number} マッチ：{outcome[2]}、{result.turns} ターン"))
 
+        def joined(number=match["id"]):
+            nonlocal failures
+            if failures:
+                log(say(f"第 {number} 场已重新连上，接着打", f"match {number}: connected again, the game goes on", f"第 {number} マッチに再接続しました。対戦を続けます"))
+            failures = 0
+
         try:
-            game = seats.games[slot] = Match(match, module, cards, args.name, finished=finished)
+            game = seats.games[slot] = Match(match, module, cards, args.name, finished=finished, joined=joined)
             if seats.leaving.is_set():
                 return
             game.play(lambda: seats.outside(slot))
@@ -238,11 +251,12 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
             if seats.leaving.is_set():
                 return
             failures += 1
-            log(say(f"第 {match['id']} 场连接断开（对手离开或网络中断）：{problem}",
-                    f"match {match['id']}: disconnected (the opponent left, or the network failed): {problem}",
-                    f"第 {match['id']} マッチの接続が切れました（相手の退出、または通信エラー）：{problem}"))
+            pause = AGAIN[min(failures, len(AGAIN)) - 1]
+            log(say(f"第 {match['id']} 场连接断开（对手离开或网络中断）：{problem}。{pause} 秒后自动重连，不用重启程序",
+                    f"match {match['id']}: disconnected (the opponent left, or the network failed): {problem}. Connecting again in {pause} s; leave the program running",
+                    f"第 {match['id']} マッチの接続が切れました（相手の退出、または通信エラー）：{problem}。{pause} 秒後に自動で再接続します。プログラムはそのままにしてください"))
             with seats.outside(slot):
-                stop.wait(min(30, 2 ** failures))
+                stop.wait(pause)
             continue
         except Exception:
             traceback.print_exc()

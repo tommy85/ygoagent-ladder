@@ -1,8 +1,7 @@
 diff --git a/pvp/server.py b/pvp/server.py
-index 419d2d5..c816a0d 100644
 --- a/pvp/server.py
 +++ b/pvp/server.py
-@@ -28,6 +28,7 @@ import logging
+@@ -28,6 +28,7 @@
  import os
  from pathlib import Path
  import secrets
@@ -10,19 +9,28 @@ index 419d2d5..c816a0d 100644
  import subprocess
  import sys
  import tempfile
-@@ -3122,6 +3123,11 @@ class PvpApplication:
+@@ -3122,6 +3123,12 @@
              await self.http.close()
  
  
 +# Lobby moves with which a player could leave the seat, call off the start or throw the opponent out:
 +# HS_TODUELIST, HS_TOOBSERVER, HS_NOTREADY, HS_KICK.
 +LOBBY_MOVES = {0x20, 0x21, 0x23, 0x24}
++TAKE_OVER_AFTER_SECONDS = 5
 +
 +
  class NativeGateway:
      def __init__(self, application: PvpApplication, host: str, port: int):
          self.application = application
-@@ -3156,7 +3162,19 @@ class NativeGateway:
+@@ -3130,6 +3137,7 @@
+         self.server: asyncio.AbstractServer | None = None
+         self.tasks: set[asyncio.Task[Any]] = set()
+         self.session_tasks: dict[str, set[asyncio.Task[Any]]] = {}
++        self.seats: dict[tuple[str, str], tuple[asyncio.Task[Any], asyncio.StreamWriter]] = {}
+ 
+     def disconnect_session(self, session_id: str) -> None:
+         for task in list(self.session_tasks.get(session_id, ())):
+@@ -3156,7 +3164,36 @@
              pass
          await P.close_writer(writer)
  
@@ -37,29 +45,71 @@ index 419d2d5..c816a0d 100644
 +            if hasattr(socket, name):
 +                connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
 +
++    async def take_over(self, session: dict[str, Any], role: str, side: str | None) -> None:
++        """A player who comes again while the seat still holds the earlier connection: that one is dead, only nothing
++        has told this side yet. It is closed now, so that the player need not come back until it times out here.
++        Not a connection of the last seconds: what asks for the seat then is an earlier try that arrives late."""
++        held = self.seats.get((session["id"], side or "")) if role == "player" else None
++        current = session["connections"].get(side) if held else None
++        if (
++            not current
++            or not current.get("connected")
++            or now() - (current.get("connected_at") or 0) < TAKE_OVER_AFTER_SECONDS
++        ):
++            return
++        task, writer = held
++        LOG.info("native seat taken over session=%s side=%s", session["id"], side)
++        writer.transport.abort()
++        await asyncio.wait({task}, timeout=5)
++
      async def handle(self, reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
 +        self.keep_alive(client_writer)
          backend_writer: asyncio.StreamWriter | None = None
          session: dict[str, Any] | None = None
          role = ""
-@@ -3332,6 +3350,12 @@ class NativeGateway:
-                     side,
+@@ -3198,6 +3235,7 @@
+                 and not series_replay_available(session)
+             ):
+                 raise ValueError("session is not watchable")
++            await self.take_over(session, role, side)
+             async with self.application.lock:
+                 reservation = self.application.store.reserve(
+                     session, role, side, player_name
+@@ -3205,6 +3243,8 @@
+                 connection_id = reservation["connection_id"]
+                 engine_name = reservation["engine_name"] or player_name
+                 reserved = True
++                if role == "player" and side and task is not None:
++                    self.seats[(session["id"], side)] = (task, client_writer)
+             backend_reader, backend_writer = await asyncio.wait_for(
+                 asyncio.open_connection(session["engine_host"], session["engine_port"]),
+                 15,
+@@ -3251,6 +3291,8 @@
+             if backend_writer is not None:
+                 await P.close_writer(backend_writer)
+             if session is not None and reserved:
++                if self.seats.get((session["id"], side or ""), (None,))[0] is asyncio.current_task():
++                    del self.seats[(session["id"], side or "")]
+                 async with self.application.lock:
+                     self.application.store.release(
+                         session, role, side, connection_id
+@@ -3333,6 +3375,12 @@
                  )
                  continue
-+            if (
+             if (
 +                opcode in LOBBY_MOVES
 +                and role == "player"
 +                and session.get("seat_decks")
 +            ):
 +                continue
-             if (
++            if (
                  opcode == P.UPDATE_DECK
                  and role == "player"
+                 and side in ("a", "b")
 diff --git a/pvp/test_seat_decks.py b/pvp/test_seat_decks.py
-index f41f140..3f82d34 100644
 --- a/pvp/test_seat_decks.py
 +++ b/pvp/test_seat_decks.py
-@@ -3,12 +3,14 @@
+@@ -3,12 +3,15 @@
  import asyncio
  import hashlib
  from pathlib import Path
@@ -71,11 +121,12 @@ index f41f140..3f82d34 100644
  from pvp import protocol as P
  from pvp.deck import load_ydk, seat_deck
 -from pvp.server import PvpApplication, public_session
++from pvp import server
 +from pvp.server import NativeGateway, PvpApplication, public_session
  
  ROOT = Path(__file__).resolve().parents[1]
  A = {"name": "deck a", "main": list(range(1000, 1040)), "extra": [2000], "side": []}
-@@ -64,3 +66,32 @@ def test_bad_decks_are_refused(tmp_path, change):
+@@ -64,3 +67,57 @@
          seat_deck({**A, **change})
      with pytest.raises(ValueError):
          application(tmp_path).store.create(body(decks={"a": {**A, **change}, "b": B}), "127.0.0.1", 1, "", "")
@@ -108,3 +159,28 @@ index f41f140..3f82d34 100644
 +        NativeGateway.keep_alive(SimpleNamespace(get_extra_info=lambda _name: connection))
 +        assert connection.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
 +        assert connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE) == 20
++
++
++def test_who_comes_again_takes_the_seat_from_a_dead_connection(tmp_path):
++    app = application(tmp_path)
++    session = app.store.create(body(decks={"a": A, "b": B}), "127.0.0.1", 1, "", "")
++    gateway, aborted = NativeGateway(app, "127.0.0.1", 0), []
++
++    async def come(age, connected=True):
++        async def held():
++            await asyncio.sleep(3600)
++
++        task = asyncio.ensure_future(held())
++        writer = SimpleNamespace(transport=SimpleNamespace(abort=lambda: (aborted.append(age), task.cancel())))
++        gateway.seats[(session["id"], "a")] = (task, writer)
++        session["connections"]["a"].update(connected=connected, connected_at=server.now() - age)
++        await gateway.take_over(session, "player", "a")
++        ended = task.done()
++        task.cancel()
++        return ended
++
++    assert asyncio.run(come(60)) and aborted == [60]  # the earlier connection is ended before the seat is asked for
++    assert not asyncio.run(come(1)) and aborted == [60]  # one of the last seconds is left alone: the newcomer is refused
++    assert not asyncio.run(come(60, connected=False)) and aborted == [60]  # a free seat needs nothing
++    asyncio.run(gateway.take_over(session, "spectator", None))
++    asyncio.run(gateway.take_over(session, "player", "b"))  # nobody holds that seat

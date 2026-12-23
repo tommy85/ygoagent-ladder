@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS agents(id INTEGER PRIMARY KEY, account INTEGER NOT NU
   name TEXT NOT NULL COLLATE NOCASE, version TEXT NOT NULL, created REAL NOT NULL, UNIQUE(name, version));
 CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, season INTEGER NOT NULL REFERENCES seasons(id),
   agent INTEGER NOT NULL REFERENCES agents(id), elo REAL NOT NULL, error REAL NOT NULL, games INTEGER NOT NULL DEFAULT 0,
-  created REAL NOT NULL, UNIQUE(season, agent));
+  created REAL NOT NULL, off REAL, last REAL, UNIQUE(season, agent));
 CREATE TABLE IF NOT EXISTS kinds(id INTEGER PRIMARY KEY, ladder TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
   icon INTEGER NOT NULL, UNIQUE(ladder, key));
 CREATE TABLE IF NOT EXISTS kind_ratings(season INTEGER NOT NULL REFERENCES seasons(id), kind INTEGER NOT NULL REFERENCES kinds(id),
@@ -110,9 +110,13 @@ class Store:
                                         ("accounts", "sparring", "INTEGER NOT NULL DEFAULT 0"),  # the ladder's own agents, for when nobody else waits
                                         ("accounts", "told", "INTEGER NOT NULL DEFAULT 0"),  # the administrator got a message about it
                                         ("matches", "rated", "INTEGER NOT NULL DEFAULT 1"),  # 0: against the sparring partner; no rating learns of it
-                                        ("decks", "chosen", "INTEGER NOT NULL DEFAULT 0")):  # its participant named the icon: it is not its type's
+                                        ("decks", "chosen", "INTEGER NOT NULL DEFAULT 0"),  # its participant named the icon: it is not its type's
+                                        ("entries", "off", "REAL"),  # when the administrator took it off the rankings; its next rated match brings it back
+                                        ("entries", "last", "REAL")):  # when its last rated match ended: one that plays no more holds no rank
                 if column not in {row["name"] for row in self.all(f"PRAGMA table_info({table})")}:
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                    if column == "last":
+                        self._last()
                     if column == "chosen":  # until now a type took the icon of the deck that came last: another one was named, or
                         # was picked from an earlier deck by a rule that is gone, and that deck gets its type's when it is entered again
                         self.db.execute("UPDATE decks SET chosen = icon != (SELECT icon FROM kinds WHERE id=decks.kind)")
@@ -181,6 +185,13 @@ class Store:
                 raise KeyError(column)
             if not self.db.execute(f"UPDATE accounts SET {column}=? WHERE id=?", (values[column], number)).rowcount:
                 raise Refused("没有这个账号", "no such account", "このアカウントはありません")
+
+    def set_off(self, entry, off):
+        """Take an agent off the rankings of its season, or put it back. Its games stay where they are, in the list of
+        matches and in the ratings of its opponents; the next rated match it finishes puts it back by itself."""
+        running = "season IN (SELECT id FROM seasons WHERE status != 'closed')"
+        if not self.db.execute(f"UPDATE entries SET off=? WHERE id=? AND {running}", (time.time() if off else None, entry)).rowcount:
+            raise Refused("进行中的赛季里没有这个 agent", "no such agent in a running season", "開催中のシーズンにこのエージェントはいません")
 
     def _key(self, seed):
         return "ladder-" + base64.urlsafe_b64encode(hmac.digest(self.secret, seed.encode(), "sha256")).decode().rstrip("=")
@@ -367,7 +378,7 @@ class Store:
         self.db.execute("UPDATE matches SET status='done', finished=? WHERE id=?", (now, row["id"]))
         if row["rated"]:  # else it is kept and shown with its replays, and the ratings, the results and the games of an entry stay
             for side in "ab":
-                self.db.execute("UPDATE entries SET games=games+? WHERE id=?", (GAMES, row[side]))
+                self.db.execute("UPDATE entries SET games=games+?, off=NULL, last=? WHERE id=?", (GAMES, now, row[side]))
             self._count("m.id=?", row["id"])
             self._refit(row["season"], now)
         # noted for a match that moved nothing too: a version of the service before this rule reads these of every finished match
@@ -406,9 +417,15 @@ class Store:
         for side in "ab":
             self.db.execute("UPDATE entries SET games=games+? WHERE id=?", (sign * GAMES, row[side]))
         a, b = row["a"], row["b"]
+        self._last("WHERE id IN (?,?)", a, b)
         self.db.execute("DELETE FROM scores WHERE season=? AND ((first=? AND second=?) OR (first=? AND second=?))", (row["season"], a, b, b, a))
         self._count("m.status='done' AND ((m.a=? AND m.b=?) OR (m.a=? AND m.b=?))", a, b, b, a)
         self._refit(row["season"], time.time())
+
+    def _last(self, which="", *values):
+        """Note when the last rated match of each entry ended."""
+        a, b = (f"COALESCE((SELECT MAX(finished) FROM matches WHERE {side}=entries.id AND status='done' AND rated), 0)" for side in "ab")
+        self.db.execute(f"UPDATE entries SET last=NULLIF(MAX({a}, {b}), 0) {which}", values)
 
     def _count(self, which, *values):
         """Add the games of these matches to the scores. A match that is not rated is in no score."""
@@ -440,6 +457,7 @@ class Store:
         self.db.execute(f"UPDATE matches SET rated=0 WHERE rated AND {running} AND (a IN ({partner}) OR b IN ({partner}))")
         played = " + ".join(f"(SELECT COUNT(*) FROM matches WHERE {side}=entries.id AND status='done' AND rated)" for side in "ab")
         self.db.execute(f"UPDATE entries SET games=? * ({played}) WHERE {running}", (GAMES,))
+        self._last(f"WHERE {running}")
         for side in "ab":  # what a version before this rule reads of every finished match
             noted = ", ".join(f"{name}_{side}=(SELECT {value} FROM entries WHERE id=matches.{side})"
                               for name, value in (("before", "elo"), ("after", "elo"), ("error", "error")))
@@ -493,6 +511,13 @@ class Store:
                     for i, name in enumerate(("wins", "draws", "games")):
                         total[i] += row[name]
         return decks, opponents
+
+    def lately(self, entry, matches):
+        """The opponents of an entry in its last rated matches, those being played among them, the newest first."""
+        last = " UNION ALL ".join(
+            f"SELECT * FROM (SELECT id, {other} AS opponent FROM matches WHERE {side}=? AND status='{status}' AND rated ORDER BY id DESC LIMIT ?)"
+            for side, other in (("a", "b"), ("b", "a")) for status in ("done", "playing"))  # each by its index, as in form()
+        return [row["opponent"] for row in self.all(f"SELECT opponent FROM ({last}) ORDER BY id DESC LIMIT ?", *(entry, matches) * 4, matches)]
 
     def form(self, entry, games=10):
         """The last results of an entry, the oldest first: w, d or l."""

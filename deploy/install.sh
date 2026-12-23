@@ -1,8 +1,8 @@
 #!/bin/bash
 # Install or update the ladder on this machine, as root:
 #   deploy/install.sh PUBLIC_IP GATEWAY_DIR [ENGINE_DIR]
-# GATEWAY_DIR: ygo-model-duel-server with the three patches/gateway-*.patch. ENGINE_DIR: the built engine with
-# patches/engine-replay-per-game.patch, needed the first time. docs/deploy.md tells how to prepare both.
+# GATEWAY_DIR: ygo-model-duel-server with the three patches/gateway-*.patch. ENGINE_DIR: the built engine with the two
+# patches/engine-*.patch, needed the first time and when one of them changes. docs/deploy.md tells how to prepare both.
 # TEST=1 installs a second ladder beside the first, with its own data, keys and engine: the test server. Its names end
 # in -test, its pages are on port 8443 and its duels on 6010; it uses the certificate of the first.
 # WINDBOT=DIR (made by bots/build-windbot.sh; needs Mono) also installs or updates the sparring partner. Without it an
@@ -32,6 +32,10 @@ fill() {
 base=$root/engine/resources/current/ygopro/base
 grep -q PVP_TIME_LIMIT_SECONDS "$gateway/pvp/server.py" || {  # else a turn would keep the gateway's own time, not the unit's
     echo "GATEWAY_DIR lacks patches/gateway-turn-time.patch" >&2; exit 1; }
+grep -q take_over "$gateway/pvp/server.py" || {  # else who comes again after a broken connection is sent away for up to 40 seconds
+    echo "GATEWAY_DIR lacks the current patches/gateway-hold-seats.patch" >&2; exit 1; }
+grep -q refreshBeforeQuestion "${engine:-$root/engine}/dist/src/ygopro/ocgcore-worker/ocgcore.js" || {  # the installed one, if none is given
+    echo "the engine lacks patches/engine-fresh-figures.patch: prepare one as docs/deploy.md tells and give it as ENGINE_DIR" >&2; exit 1; }
 . "$here/deploy/drain.sh"
 trap resume EXIT
 

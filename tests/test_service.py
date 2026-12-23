@@ -943,7 +943,7 @@ def test_sdk_versions(world, monkeypatch):
         await go("/api/enter", enter, "1.0")
         match = (await t.pair(a, b))[0]["id"]
         await t.post("/api/admin/login", {"key": "admin-key"})
-        agents = {x["name"]: x["agents"] for x in (await t.get("/api/admin/overview"))["accounts"]}
+        agents = {x["name"]: [{key: agent[key] for key in ("name", "sdk", "old")} for agent in x["agents"]] for x in (await t.get("/api/admin/overview"))["accounts"]}
         assert agents == {"acc A": [{"name": "A 1", "sdk": "1.0", "old": True}], "acc B": [{"name": "B 1", "sdk": "", "old": True}]}
         monkeypatch.setattr(sdk, "OLDEST", "1.1")
         wait = {"entry": a["entry"], "slot": "s", "deck": a["deck"]}
@@ -1009,6 +1009,122 @@ def test_a_finished_match_can_be_voided_and_restored(world):
     scenario(world, body)
 
 
+def test_an_agent_holds_out_for_whom_it_has_met_less_of_late(world, monkeypatch):
+    monkeypatch.setattr(service, "WAIT", 1.5)
+    monkeypatch.setattr(pairing, "COOL", 0)
+
+    async def body(t):
+        a, b, c, d = [await t.agent(name) for name in "ABCD"]
+        for _ in range(pairing.MORE):
+            await finish(t, (a, b), "ab")  # nobody else is online: the two meet again and again
+        assert t.store.lately(a["entry"], 10) == [b["entry"]] * pairing.MORE and t.store.lately(c["entry"], 10) == []
+        busy = (await t.pair(c, d))[0]["id"]
+        one, two = await asyncio.gather(t.wait(a), t.wait(b))  # c and d are online, and a and b have not met them
+        assert one["match"] is None and two["match"] is None and one["queue"]["holding"] == two["queue"]["holding"] == pairing.FAIR
+        for number in (1, 2):
+            await t.event(busy, number, "a", GOOD)
+        answers = await asyncio.gather(*(t.wait(x) for x in (a, b, c, d)))
+        met = [answer["match"] and answer["match"]["id"] for answer in answers]
+        assert met[0] != met[1] or met[0] is None  # not each other, whoever else it is
+        assert any(met) and t.store.lately(c["entry"], 10)[-1] == d["entry"]
+        for match in t.store.playing():
+            t.store.void(match["id"], "admin")
+        # of the slots of an agent, the one that has waited longest holds out; the others play on
+        again = (await t.pair(c, d))[0]["id"]
+        first = asyncio.gather(t.wait(a), t.wait(b))
+        await asyncio.sleep(0.2)
+        one, two = await asyncio.gather(t.wait(a, "second"), t.wait(b, "second"))
+        assert one["match"] and one["match"]["id"] == two["match"]["id"] and [answer["match"] for answer in await first] == [None, None]
+        t.store.void(one["match"]["id"], "admin")
+        monkeypatch.setattr(pairing, "FAIR", 0.5)  # and when it has waited that long, it takes whoever is there
+        one, two = await t.pair(a, b)
+        assert one and one["id"] == two["id"] and again in [match["id"] for match in t.store.playing()]
+        t.store.void(one["id"], "admin")
+        monkeypatch.setattr(pairing, "FAIR", 30)
+        monkeypatch.setattr(pairing, "COOL", 3600)  # nor does it hold out again so soon: with one slot it plays nothing meanwhile
+        started = time.monotonic()
+        one, two = await asyncio.gather(t.wait(a), t.wait(b))
+        assert one["match"] and one["match"]["id"] == two["match"]["id"] and time.monotonic() - started < 1.4
+        assert again in [match["id"] for match in t.store.playing()]  # though c and d are there as before
+    scenario(world, body)
+
+
+def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_board(world, monkeypatch):
+    monkeypatch.setattr(service, "PLACED", 4)
+
+    async def body(t):
+        a, b, c = [await t.agent(name) for name in "ABC"]
+        act = lambda status=200, **what: t.post("/api/admin/act", what, status=status)
+        await t.post("/api/admin/login", {"key": "admin-key"})
+        async def beats(winner, loser):
+            match = (await t.pair(winner, loser))[0]["id"]
+            for number in (1, 2):
+                await t.event(match, number, "a" if t.store.match(match)["a"] == winner["entry"] else "b", GOOD)
+
+        for _ in range(2):
+            await beats(a, b)
+        await beats(c, a)  # c has two games, both won against the best: the highest Elo, and no rank yet
+        board = lambda: t.get("/api/ladders/md")
+        listed = [(x["name"], x["placed"]) for x in (await board())["agents"]]
+        assert listed == [("A", True), ("B", True), ("C", False)]
+        assert max((await board())["agents"], key=lambda x: x["elo"])["name"] == "C"
+        entries = lambda seen: {agent["name"]: agent["entries"] for account in seen["accounts"] for agent in account["agents"]}
+        seen = entries(await t.get("/api/admin/overview"))
+        assert seen["A 1"] == [{"id": a["entry"], "ladder": "md", "games": 6, "elo": pytest.approx(seen["A 1"][0]["elo"]), "off": 0}]
+        await act(action="off-board", entry=a["entry"])
+        assert [x["name"] for x in (await board())["agents"]] == ["B", "C"]
+        page = await t.get(f"/api/ladders/md/agents/{a['entry']}")
+        assert page["off"] and page["rank"] is None and page["games"] == 6 and len(page["recent"]) == 3  # its games are all there
+        assert (await t.get(f"/api/ladders/md/agents/{b['entry']}"))["rank"] == 1
+        ranks = await t.get("/api/ladders/md/decks")
+        assert {x["agent"]["name"] for x in ranks["ranks"]} == {"B", "C"} and ranks["decks"][0]["agents"] == 2
+        assert sum(ranks["decks"][0][side][2] for side in ("first", "second")) == 12  # the deck type keeps what it played
+        assert entries(await t.get("/api/admin/overview"))["A 1"][0]["off"] == 1
+        await act(action="on-board", entry=a["entry"])
+        assert [x["name"] for x in (await board())["agents"]] == ["A", "B", "C"]
+        await act(action="off-board", entry=a["entry"])
+        await beats(a, b)  # the next rated match it finishes brings it back
+        assert [x["name"] for x in (await board())["agents"]] == ["A", "B", "C"] and (await t.get(f"/api/ladders/md/agents/{a['entry']}"))["rank"] == 1
+        await act(400, action="off-board", entry=999)
+        # who has finished no rated match for some days holds no rank either, and is told below the board
+        assert (await board())["idle"] == {"days": service.IDLE // 86400, "count": 0, "agents": []}
+        ended = t.store.one("SELECT last FROM entries WHERE id=?", b["entry"])["last"]
+        assert ended == t.store.one("SELECT MAX(finished) AS n FROM matches")["n"]
+        t.store.db.execute("UPDATE matches SET finished=finished-? WHERE a IN (?1, ?2) AND b IN (?1, ?2)".replace("?1", str(a["entry"])).replace("?2", str(b["entry"])), (service.IDLE + 60,))
+        t.store.count_again()  # as at the start of the service: read again from the matches
+        seen = await board()
+        assert [x["name"] for x in seen["agents"]] == ["A", "C"] and seen["idle"]["count"] == 1 and [x["name"] for x in seen["idle"]["agents"]] == ["B"]
+        page = await t.get(f"/api/ladders/md/agents/{b['entry']}")
+        assert page["idle"] == service.IDLE // 86400 and page["rank"] is None and not page["off"] and page["games"] == 6
+        assert not (await t.get(f"/api/ladders/md/agents/{a['entry']}"))["idle"]  # a played c since
+        assert {x["agent"]["name"] for x in (await t.get("/api/ladders/md/decks"))["ranks"]} == {"A", "C"}
+        last = (await t.pair(b, c))[0]["id"]
+        for number in (1, 2):
+            await t.event(last, number, "a", GOOD)
+        assert {x["name"] for x in (await board())["agents"]} == {"A", "B", "C"} and not (await board())["idle"]["count"]
+        await act(action="void", id=last)  # without that match, it is where it was
+        assert {x["name"] for x in (await board())["agents"]} == {"A", "C"} and (await board())["idle"]["count"] == 1
+        await act(action="restore", id=last)
+        assert {x["name"] for x in (await board())["agents"]} == {"A", "B", "C"}
+        t.store.close_season("md")
+        await t.ladder.seasons()
+        await act(400, action="off-board", entry=a["entry"])  # a season that is over stays as it ended
+        t.store.db.execute("UPDATE seasons SET closed=closed+?", (10 * service.IDLE,))
+        t.ladder.tables.clear()
+        assert [x["name"] for x in (await board())["agents"]] == []  # by the day it ended, not by today
+        t.store.db.execute("UPDATE seasons SET closed=closed-?", (10 * service.IDLE,))
+        t.ladder.tables.clear()
+        assert {x["name"] for x in (await board())["agents"]} == {"A", "B", "C"}
+    scenario(world, body)
+    # a database from before this rule learns from its matches when each agent played last, in a season that is over too
+    path, store = world
+    before = store.all("SELECT id, last, off FROM entries ORDER BY id")
+    assert all(row["last"] for row in before)
+    for column in ("last", "off"):
+        store.db.execute(f"ALTER TABLE entries DROP COLUMN {column}")
+    assert Store(path / "data/ladder.sqlite3").all("SELECT id, last, off FROM entries ORDER BY id") == [row | {"off": None} for row in before]
+
+
 def test_the_queue_and_the_sparring_partner(world, monkeypatch):
     monkeypatch.setattr(service, "WAIT", 1.5)
     monkeypatch.setattr(pairing, "PATIENCE", 2)
@@ -1068,6 +1184,11 @@ def test_a_match_with_the_sparring_partner_is_not_rated(world, monkeypatch):
         assert view["matches"] == 1 and view["latest"]["rated"] is False and view["latest"]["a"]["after"] is None
         assert {x["name"]: (x["games"], x["unrated"], x["first"], x["form"]) for x in view["agents"]} == {
             "A": (0, 2, [0, 0, 0], []), "Bot": (0, 2, [0, 0, 0], [])}  # B has not played; both are shown though no game of theirs counts
+        t.store.db.execute("UPDATE entries SET created=created-? WHERE id=?", (service.IDLE + 60, a["entry"]))
+        t.ladder.tables.clear()  # but not for good: some days after it came, such an agent is listed while it is online
+        assert [x["name"] for x in (await t.get("/api/ladders/md"))["agents"]] == ["Bot"]
+        t.store.db.execute("UPDATE entries SET created=created+? WHERE id=?", (service.IDLE + 60, a["entry"]))
+        t.ladder.tables.clear()
         mine = await page(a)
         assert (mine["games"], mine["unrated"], mine["rank"], mine["history"], mine["decks"], mine["opponents"]) == (0, 2, None, [], [], [])
         assert [m["id"] for m in mine["recent"]] == [practice] and (await t.get("/api/ladders/md/decks")) == {"decks": [], "ranks": []}

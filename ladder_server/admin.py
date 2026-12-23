@@ -107,8 +107,10 @@ class Admin:
         for account in accounts:
             origin = account.pop("origin")
             account["same_network"] = [name for name in shared[origin] if name != account["name"]] if origin else []
-            account["agents"] = [{"name": f"{r['name']} {r['version']}", "sdk": r["sdk"], "old": sdk.older(r["sdk"], sdk.NEWEST)} for r in self.store.all(
-                "SELECT name, version, sdk FROM agents WHERE account=? ORDER BY id", account["id"])]
+            account["agents"] = [{"name": f"{r['name']} {r['version']}", "sdk": r["sdk"], "old": sdk.older(r["sdk"], sdk.NEWEST), "entries": self.store.all(
+                "SELECT e.id, s.ladder, e.games, e.elo, e.off IS NOT NULL AS off FROM entries e JOIN seasons s ON s.id=e.season "
+                "WHERE e.agent=? AND s.status != 'closed' ORDER BY s.ladder", r["id"])} for r in self.store.all(
+                "SELECT id, name, version, sdk FROM agents WHERE account=? ORDER BY id", account["id"])]
         environments = [{"id": e.id, "ladder": e.ladder, "effective": e.effective, "pool": len(e.pool), "limits": len(e.limits),
                          "no_script": len(e.no_script)} for e in self.ladder.environments.values()]
         return web.json_response({
@@ -142,6 +144,9 @@ class Admin:
             self.store.set_account(int(body["account"]), status="active" if action == "approve" else "disabled")
         elif action in ("internal", "external"):
             self.store.set_account(int(body["account"]), internal=action == "internal")
+        elif action in ("off-board", "on-board"):
+            self.store.set_off(int(body["entry"]), action == "off-board")
+            self.ladder.tables.clear()  # the rankings are read again at once
         elif action == "void":
             match = self.store.match(int(body["id"]))
             if match and match["status"] == "playing":
