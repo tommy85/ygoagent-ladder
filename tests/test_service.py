@@ -898,6 +898,25 @@ def test_requests_nobody_approves_expire(world):
     scenario(world, body)
 
 
+def test_the_administrator_asks_for_new_cards(world):
+    async def body(t):
+        act = lambda status=200, **what: t.post("/api/admin/act", what, status=status)
+        cards = lambda: t.get("/api/admin/overview")
+        await act(401, action="cards-update")
+        assert not (t.path / "data/UPDATE_CARDS").exists()
+        await t.post("/api/admin/login", {"key": "admin-key"})
+        assert (await cards())["cards"] == {"asked": False, "auto": False}  # nobody looked yet
+        await act(action="cards-update")
+        await act(action="cards-auto")
+        assert (t.path / "data/UPDATE_CARDS").exists() and (t.path / "data/AUTO_CARDS").exists()  # deploy/update-cards.sh sees them
+        (t.path / "data/cards.json").write_text(json.dumps({"state": "failed", "step": "try", "detail": "c1.lua is gone"}))
+        assert (await cards())["cards"] == {"state": "failed", "step": "try", "detail": "c1.lua is gone", "asked": True, "auto": True}
+        await act(action="cards-by-hand")
+        (t.path / "data/cards.json").write_text("{")
+        assert (await cards())["cards"] == {"asked": True, "auto": False}
+    scenario(world, body)
+
+
 def test_limits_and_odd_requests(world, monkeypatch):
     monkeypatch.setattr("ladder_server.store.PENDING_NEAR", 2)
     monkeypatch.setattr("ladder_server.store.AGENTS", 2)

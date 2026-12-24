@@ -77,7 +77,7 @@
 sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 /opt/agent-ladder/engine
 ```
 
-云服务商的安全组要放行 TCP 8443 和 6010。文件和服务的名字都以 `agent-ladder-test` 开头。测试服没有每日备份，也不能用 `update-cards.sh` 更新；引擎换了版本后，把上面的命令再运行一次。
+云服务商的安全组要放行 TCP 8443 和 6010。文件和服务的名字都以 `agent-ladder-test` 开头。测试服没有每日备份，也不会自动更新脚本，要在它的管理页上更新；引擎换了版本后，把上面的命令再运行一次。
 
 ## 位置
 
@@ -87,7 +87,7 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
 | `/var/lib/agent-ladder/ladder` | 数据库、录像（`replays`）、给备份用的录像包（`replay-archive`）、卡图、备份；`account.secret` 用来算出选手的 key，不进备份，丢了只是查不到旧 key，不影响参赛 |
 | `/etc/agent-ladder` | 内部密钥；`admin.key` 是管理员页 `/admin` 的登录密钥 |
 
-服务：`agent-ladder-engine`、`agent-ladder-gateway`、`agent-ladder-web`，以及陪练 `agent-ladder-windbot`。`agent-ladder-watch.timer` 每 5 分钟检查一次故障。每日备份 `agent-ladder-daily.timer` 保留两周；证书 `agent-ladder-cert.timer` 自动续期，IP 证书有效期只有 6 天。引擎只允许本机连接。
+服务：`agent-ladder-engine`、`agent-ladder-gateway`、`agent-ladder-web`，以及陪练 `agent-ladder-windbot`。`agent-ladder-watch.timer` 每 5 分钟检查一次故障。每日备份 `agent-ladder-daily.timer` 保留两周；证书 `agent-ladder-cert.timer` 自动续期，IP 证书有效期只有 6 天。`agent-ladder-cards.timer` 每天检查卡片脚本有没有新版。引擎只允许本机连接。
 
 ## 日常
 
@@ -116,8 +116,12 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
   - 一局录像平均 0.74 KB，在磁盘上占一个 4 KB 的块；连数据库在内一场比赛约 10 KB。录像文件小，先用完的是文件数：这台虚机的磁盘（118 GB）一共能放 780 万个文件，零散录像约能放 370 万场，这时才用掉 37 GB 左右。打完后三天内网关还留着一份副本，约 40 KB 一场。
   - 每打完一场计分的比赛要重算一次全赛季的 Elo，耗时随“agent 版本 × 卡组类型”的组合数增长：约 200 个组合 35 毫秒，500 个 0.2 秒，1000 个 0.7 秒，2000 个 4 秒。组合数接近 1000 时要先把这一步改成后台计算。
 - **退回旧版**：退到没有陪练和故障检查的版本（`473908e` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-windbot.service agent-ladder-watch.timer`，否则这两个服务会反复报错。数据库不用改。
-- **更新脚本和卡片**：`sudo bash /opt/agent-ladder/ladder/deploy/update-cards.sh`。它先暂停匹配，等进行中的比赛打完再换，然后重启。
-- **更新 ocgcore**：上面的脚本会提示 npm 上有没有新版本。先在引擎的副本里升级并试打，再用 `install.sh` 换上。
+- **更新脚本和卡片**：在管理页的“卡片脚本和引擎”里点“检查并更新”，或者在虚机上运行 `sudo bash /opt/agent-ladder/ladder/deploy/update-cards.sh`。
+  - 脚本取自 MyCard 正式服的脚本库 [ygopro-scripts-888](https://code.moenext.com/mycard/ygopro-scripts-888)，再叠上先行卡仓库 [pre-release-database-cdb](https://code.moenext.com/mycard/pre-release-database-cdb) 的脚本，两边都有时以后者为准。播放录像的 Neos 用的是同一套。需要虚机上有 `git`。
+  - 先下载和检查，这时天梯照常运行：每张卡的脚本都要能加载，最近 200 局录像重放时不能有脚本错误，走法和原来不同的不能超过四分之一。通过后才暂停匹配，等进行中的比赛打完，换上并重启。没有变化就不重启。换上后服务起不来时，自动退回原来的脚本。
+  - 管理页上打开“每周自动更新”后，`agent-ladder-cards.timer` 每天 05:10 检查，距上次更新满一周才装。关着时只检查，不安装。失败时管理页的“故障”会提示，原因写在同一块里。
+  - 更新前的录像重放时，少数会和新脚本对不上。
+- **更新 ocgcore**：管理页会提示 npm 上有没有新版本，不会自动更换。先在引擎的副本里升级，装到测试服试打，再用 `install.sh` 换上。
 - **改 SDK**：参赛者需要更新时，调高 `ladder_sdk/__init__.py` 里的版本号，旧版上线时会收到提示。旧版不能再用时，才调高 `ladder_server/sdk.py` 里的 `OLDEST`，低于它的版本不能上线，进行中的比赛照常打完。
 - **换禁卡表**：用 `tools/build_environment.py` 生成新的环境文件，结束旧赛季，用新文件开新赛季。文件里的禁限和卡池按每张卡各自列，异画并到原卡；规则上当作同名的卡不合并，它们只共用“同名卡合计 3 张”。再用 SDK 的 `check` 查一遍 `example.ydk`，它要在两个天梯都合规；陪练会自己换成合规的卡组。
 - **更新卡组图标**：出了新主题，或卡组榜上某个类型的图标不对时，运行 `python tools/build_icons.py --cards <cards.cdb>` 重新生成 `kinds/icons.json` 并提交；下次安装后服务启动时自动更新各类型的图标。只改一两个类型，在管理员页的核心卡表里写 `icons` 更快。

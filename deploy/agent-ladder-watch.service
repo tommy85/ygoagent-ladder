@@ -6,7 +6,7 @@ Type=oneshot
 User=ladder
 WorkingDirectory=/opt/agent-ladder/ladder
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/agent-ladder/venv/bin/python -m ladder_server --data /var/lib/agent-ladder/ladder watch --url http://127.0.0.1:8080 --public-host @HOST@ --running nginx.service agent-ladder-engine.service agent-ladder-gateway.service agent-ladder-web.service @WINDBOT@ --once agent-ladder-daily.service agent-ladder-cert.service
+ExecStart=/opt/agent-ladder/venv/bin/python -m ladder_server --data /var/lib/agent-ladder/ladder watch --url http://127.0.0.1:8080 --public-host @HOST@ --running nginx.service agent-ladder-engine.service agent-ladder-gateway.service agent-ladder-web.service @WINDBOT@ --once agent-ladder-daily.service agent-ladder-cert.service agent-ladder-cards.service
 TimeoutStartSec=5min
 NoNewPrivileges=true
 PrivateTmp=true

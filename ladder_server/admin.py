@@ -92,6 +92,14 @@ class Admin:
                 "backup": backups[-1].stat().st_mtime if backups else None,
                 **self.store.one("SELECT COUNT(replay_sha256) AS replays, COALESCE(SUM(replay_bytes), 0) AS replay_bytes FROM games")}
 
+    def cards(self):
+        """What deploy/update-cards.sh found and did, and what it was told."""
+        try:
+            value = json.loads((self.ladder.data / "cards.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            value = {}
+        return {**value, "asked": self.ladder.switch("UPDATE_CARDS"), "auto": self.ladder.switch("AUTO_CARDS")}
+
     async def overview(self, request):
         self.allow(request)
         engine, gateway = await asyncio.gather(self.ladder.engine_up(), self.gateway_up())
@@ -126,7 +134,7 @@ class Admin:
                                       "(SELECT COUNT(*) FROM matches m WHERE m.season=s.id AND m.status='void') AS void "
                                       "FROM seasons s ORDER BY s.id DESC"),
             "themes": self.ladder.kinds.text(), "themes_changed": self.ladder.kinds.changed.exists(),
-            "environments": environments, "log": list(self.recent.lines)[::-1]})
+            "environments": environments, "cards": self.cards(), "log": list(self.recent.lines)[::-1]})
 
     # actions
 
@@ -165,6 +173,10 @@ class Admin:
             self.ladder.set_switch("PAUSE", action == "pause")
         elif action in ("approve-all", "approve-each"):
             self.ladder.set_switch("AUTO_APPROVE", action == "approve-all")
+        elif action == "cards-update":  # a system service sees the file and does it
+            self.ladder.set_switch("UPDATE_CARDS", True)
+        elif action in ("cards-auto", "cards-by-hand"):
+            self.ladder.set_switch("AUTO_CARDS", action == "cards-auto")
         elif action == "season-close":
             self.store.close_season(body["ladder"])
         elif action == "season-open":

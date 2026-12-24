@@ -1,0 +1,9 @@
+[Unit]
+Description=Agent ladder: look for new card scripts and install them
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-ladder/ladder/deploy/update-cards.sh --service
+TimeoutStartSec=4h
+PrivateTmp=true
+ProtectHome=true

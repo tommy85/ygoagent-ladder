@@ -1,0 +1,8 @@
+[Unit]
+Description=Agent ladder: the administrator asked for new card scripts
+
+[Path]
+PathExists=/var/lib/agent-ladder/ladder/UPDATE_CARDS
+
+[Install]
+WantedBy=multi-user.target

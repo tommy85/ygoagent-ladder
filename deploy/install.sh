@@ -13,9 +13,9 @@
 set -euo pipefail
 host=$1 gateway=$2 engine=${3:-}
 here=$(cd "$(dirname "$0")/.." && pwd)
-name=agent-ladder test= units=(engine gateway web daily cert watch windbot)
+name=agent-ladder test= units=(engine gateway web daily cert watch cards windbot)
 if [ -n "${TEST:-}" ]; then
-    name=agent-ladder-test test=--test units=(engine gateway web windbot)
+    name=agent-ladder-test test=--test units=(engine gateway web cards windbot)
 fi
 rooms=${ROOMS:-$(sed -n 's/^ExecStart=.*[[:space:]]--max-rooms[[:space:]=]\{1,\}\([0-9][0-9]*\).*/\1/p' "/etc/systemd/system/$name-web.service" 2>/dev/null | head -1 || true)}
 rooms=${rooms:-6}
@@ -38,6 +38,7 @@ grep -q refreshBeforeQuestion "${engine:-$root/engine}/dist/src/ygopro/ocgcore-w
     echo "the engine lacks patches/engine-fresh-figures.patch: prepare one as docs/deploy.md tells and give it as ENGINE_DIR" >&2; exit 1; }
 . "$here/deploy/drain.sh"
 trap resume EXIT
+exec 9> "/run/lock/$name.lock" && flock -w 7200 9  # not while update-cards.sh runs
 
 id ladder >/dev/null 2>&1 || useradd --system --home-dir "$state" --shell /usr/sbin/nologin ladder
 install -d "$root" /var/www/acme
@@ -70,7 +71,7 @@ chown -R root:root "$root" && chmod -R go-w "$root" && chmod -R a+rX "$root"
 python3 "$root/ladder/tools/check_scripts.py" --write --cards "$base/cards.cdb" --scripts "$base/script" "$root"/ladder/environments/*.json
 
 for unit in "${units[@]}"; do
-    for kind in service timer; do
+    for kind in service timer path; do
         file=$here/deploy/agent-ladder-$unit.$kind
         [ ! -e "$file" ] || fill "$file" > "/etc/systemd/system/$name-$unit.$kind"
     done
@@ -89,7 +90,8 @@ nginx -t && systemctl reload-or-restart nginx
 
 systemctl enable -q nginx "$name"-{engine,gateway,web}.service
 systemctl restart "$name"-{engine,gateway,web}.service
-[ -n "$test" ] || systemctl enable -q --now "$name"-{daily,cert,watch}.timer
+systemctl enable -q --now "$name-cards.path"
+[ -n "$test" ] || systemctl enable -q --now "$name"-{daily,cert,watch,cards}.timer
 # an update leaves a partner alone that was turned off: it may run on another machine, and its key with it
 if [ -n "$windbot" ] && { [ "$windbot" != installed ] || systemctl is-enabled -q "$name-windbot.service"; }; then
     if [ ! -s "$etc/windbot.key" ]; then
