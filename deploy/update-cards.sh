@@ -130,6 +130,12 @@ note "scripts_newest=$scripts" "cards_newest=$cards" "core=$core" "core_newest=$
 
 if [ "$changed" = 0 ] && [ "$cards_changed" = 0 ]; then
     installed=$(cat "$base/.version")  # commits that changed no script do not change its name
+    case $installed in
+        "ocgcore $core, scripts "*", cards "*) ;;
+        *", scripts "*", cards "*) installed="ocgcore $core, scripts ${installed#*, scripts }" ;;  # the engine was replaced since
+        *) installed=$version ;;
+    esac
+    [ "$installed" = "$(cat "$root/ENGINE")" ] || { echo "$installed" > "$base/.version" && known; }  # the pages show it after the next restart
     scripts=${installed#*, scripts } cards=${installed##*, cards }
     note state=same "scripts_newest=${scripts%, cards *}" "cards_newest=$cards" ended=now
     complete=1
