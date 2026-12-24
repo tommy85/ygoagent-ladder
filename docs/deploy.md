@@ -119,6 +119,6 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
 - **更新脚本和卡片**：`sudo bash /opt/agent-ladder/ladder/deploy/update-cards.sh`。它先暂停匹配，等进行中的比赛打完再换，然后重启。
 - **更新 ocgcore**：上面的脚本会提示 npm 上有没有新版本。先在引擎的副本里升级并试打，再用 `install.sh` 换上。
 - **改 SDK**：参赛者需要更新时，调高 `ladder_sdk/__init__.py` 里的版本号，旧版上线时会收到提示。旧版不能再用时，才调高 `ladder_server/sdk.py` 里的 `OLDEST`，低于它的版本不能上线，进行中的比赛照常打完。
-- **换禁卡表**：用 `tools/build_environment.py` 生成新的环境文件，结束旧赛季，用新文件开新赛季。再用 SDK 的 `check` 查一遍 `example.ydk`，它要在两个天梯都合规；陪练会自己换成合规的卡组。
+- **换禁卡表**：用 `tools/build_environment.py` 生成新的环境文件，结束旧赛季，用新文件开新赛季。文件里的禁限和卡池按每张卡各自列，异画并到原卡；规则上当作同名的卡不合并，它们只共用“同名卡合计 3 张”。再用 SDK 的 `check` 查一遍 `example.ydk`，它要在两个天梯都合规；陪练会自己换成合规的卡组。
 - **更新卡组图标**：出了新主题，或卡组榜上某个类型的图标不对时，运行 `python tools/build_icons.py --cards <cards.cdb>` 重新生成 `kinds/icons.json` 并提交；下次安装后服务启动时自动更新各类型的图标。只改一两个类型，在管理员页的核心卡表里写 `icons` 更快。
 - **核对录像**：`node tools/verify_replays.cjs` 用引擎重放录像，和记录的胜者、回合数比较。

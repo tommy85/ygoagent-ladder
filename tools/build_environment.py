@@ -12,16 +12,20 @@ import re
 import sqlite3
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ladder_server import decks  # noqa: E402
+
 TOKEN = 0x4000
 STATUS = {"Forbidden": 0, "Limited 1": 1, "Limited 2": 2}
 # Rows whose passcode the source has wrong or leaves out.
 MD_FIXES = {"Barrel Dragon": 81480460, "Paleozoic Anomalocaris": 61307542, "Black Luster Soldier": 5405694}
 
 
-def base_cards(path):
+def own_cards(path):
+    """Every card with the card it is: an alternate artwork is the card it pictures, a card that has another's name by rule is itself."""
+    own = {code: card.own for code, card in decks.load_cards(path).items()}
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
-        return {code: (ot, alias or code, kind) for code, ot, alias, kind in
-                db.execute("SELECT id, ot, alias, type FROM datas")}
+        return {code: (ot, own[code], kind) for code, ot, kind in db.execute("SELECT id, ot, type FROM datas")}
 
 
 def ocg(args, cards):
@@ -70,20 +74,20 @@ def main():
     parser.add_argument("--source", action="append", default=[], help="where the data came from")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    cards = base_cards(args.cards)
+    cards = own_cards(args.cards)
     pool, limits, unresolved = (ocg if args.ladder == "ocg" else md)(args, cards)
-    base = lambda code: cards[code][1] if code in cards else code
+    own = lambda code: cards[code][1] if code in cards else code
     merged = {}
-    for code, count in limits.items():  # one entry per name; artworks must agree
-        if merged.setdefault(base(code), count) != count:
-            raise SystemExit(f"conflicting limits for {base(code)}")
+    for code, count in limits.items():  # one entry per card; its artworks must agree, cards that only share its name have their own
+        if merged.setdefault(own(code), count) != count:
+            raise SystemExit(f"conflicting limits for {own(code)}")
     files = [args.cards, *filter(None, [args.lflist]), *args.md_cards]
     value = {
-        "schema": "agent_ladder_environment/1", "id": args.id, "ladder": args.ladder, "label": args.label,
+        "schema": decks.SCHEMA, "id": args.id, "ladder": args.ladder, "label": args.label,
         "list_name": args.list_name, "effective": args.effective, "as_of": args.as_of, "sources": args.source,
         "source_sha256": {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in files},
         "unresolved": sorted(unresolved), "limits": {str(k): merged[k] for k in sorted(merged)},
-        "pool": sorted({base(code) for code in pool}),
+        "pool": sorted({own(code) for code in pool}),
     }
     args.out.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     counts = {n: sum(v == n for v in merged.values()) for n in (0, 1, 2)}

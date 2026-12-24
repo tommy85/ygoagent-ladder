@@ -88,7 +88,7 @@ def world(tmp_path, monkeypatch):
     (tmp_path / "kinds/series.json").write_text(json.dumps({"1": ["一", "One", "1"]}))
     for ladder in ("md", "ocg"):
         (tmp_path / f"environments/{ladder}.json").write_text(json.dumps({
-            "schema": "agent_ladder_environment/1", "id": ladder + "-1", "ladder": ladder, "label": ladder, "list_name": "l",
+            "schema": "agent_ladder_environment/2", "id": ladder + "-1", "ladder": ladder, "label": ladder, "list_name": "l",
             "effective": "2026-12-04", "pool": list(range(1, 20)), "limits": {"15": 0}}))
     store = Store(tmp_path / "data/ladder.sqlite3")
     for ladder in ("md", "ocg"):

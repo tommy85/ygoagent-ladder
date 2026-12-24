@@ -18,17 +18,21 @@ def cards(tmp_path):
         db.execute("CREATE TABLE texts(id, name)")
         for code in range(1, 31):
             db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(?,3,0,?,?,?)", (code, 7, 0x21, 100 * code))
-        db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(101,3,1,7,33,100)")  # artwork of card 1
+        db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(100,3,0,7,33,100)")
+        db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(101,3,100,7,33,100)")  # another artwork of card 100
         db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(200,3,0,9,?,5000)", (0x41,))  # fusion
-        db.executemany("INSERT INTO texts VALUES(?,?)", [(i, f"card {i}") for i in (*range(1, 31), 101, 200)])
+        for code, alias in ((300, 20), (301, 300), (310, 2), (320, 21), (5405694, 0), (5405695, 5405694)):
+            db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(?,3,?,7,33,100)", (code, alias))
+        db.executemany("INSERT INTO texts VALUES(?,?)", [(i, f"card {i}") for i in (*range(1, 31), 100, 101, 200, 300, 301, 310, 320, 5405694, 5405695)])
     return decks.load_cards(path)
 
 
 @pytest.fixture
 def environment(tmp_path):
     path = tmp_path / "e.json"
-    path.write_text(json.dumps({"schema": "agent_ladder_environment/1", "id": "t", "ladder": "md", "label": "MD", "list_name": "l",
-                                "effective": "2026-12-04", "pool": [*range(1, 30), 200], "limits": {"2": 1, "3": 0}}))
+    path.write_text(json.dumps({"schema": "agent_ladder_environment/2", "id": "t", "ladder": "md", "label": "MD", "list_name": "l",
+                                "effective": "2026-12-04", "pool": [*range(1, 30), 100, 200, 300, 310, 5405695], "limits": {"2": 1, "3": 0, "300": 1},
+                                "no_script": [310]}))
     return decks.load_environment(path)
 
 
@@ -48,11 +52,34 @@ def test_legal_deck_and_icon(cards, environment):
 @pytest.mark.parametrize("change, word", [
     (deck(LEGAL[:39]), "40 到 60"), (deck(LEGAL + [2, 2]), "最多 1 张"), (deck(LEGAL + [3]), "最多 0 张"),
     (deck(LEGAL + [30]), "卡池"), (deck(LEGAL + [999]), "没有 999"), (deck(LEGAL + [200]), "放错"),
-    (deck(LEGAL, [4]), "放错"), (deck(LEGAL + [1, 1, 101, 101]), "放了 4 张"), (deck(LEGAL, [200] * 16), "最多 15 张"),
+    (deck(LEGAL, [4]), "放错"), (deck(LEGAL + [100, 100, 101, 101]), "card 100（100）放了 4 张"), (deck(LEGAL, [200] * 16), "最多 15 张"),
 ])
 def test_illegal_decks(cards, environment, change, word):
     problems = decks.check(change, environment, cards)
     assert any(word in zh and en.isascii() and ja not in (zh, en) for zh, en, ja in problems)
+
+
+def test_cards_of_one_name_are_three_together_and_each_has_its_own_limit(cards, environment, tmp_path):
+    # 300 has the name of 20 by rule and is limited to one; 301 is another artwork of 300; 310 has the name of 2, which is limited
+    assert [(cards[c].own, cards[c].base) for c in (20, 101, 300, 301, 5405695)] == [(20, 20), (100, 100), (300, 20), (300, 20), (5405695, 5405694)]
+    legal = [c for c in range(4, 17) for _ in range(3)]  # 39 cards
+    zh = lambda *more: [problem[0] for problem in decks.check(deck(legal + list(more)), environment, cards)]
+    assert zh(300, 20, 20) == [] and zh(20, 20, 20) == [] and zh(301, 20) == []  # the limit of 300 is not one of 20
+    assert zh(300, 300) == ["card 300（300）放了 2 张，最多 1 张"] == zh(300, 301)  # an artwork is the same card
+    assert zh(300, 20, 20, 20) == ["和card 20同名的卡一共放了 4 张（card 300（300）1 张、card 20（20）3 张），同名卡合计最多 3 张"]
+    assert zh(20, 20, 20, 20) == ["card 20（20）放了 4 张，最多 3 张"]  # one card: said once
+    both = decks.check(deck(legal + [300, 300, 20, 20]), environment, cards)
+    assert [en for _, en, _ in both] == ["2 copies of card 300, the limit is 1", "4 cards with the name of card 20 (2 of 300, 2 of 20), at most 3 of one name together"]
+    assert all(ja not in (zh, en) for zh, en, ja in both)
+    # the pool and the scripts are about each card too
+    assert "卡池" in zh(320)[0] and "card 320" in zh(320)[0]  # 21 is in the pool, 320 with its name is not
+    assert zh(5405695) == [] and "卡池" in zh(5405694)[0]  # near its alias, and yet a card of its own
+    assert "脚本" in zh(310)[0] and zh(2) == [] and "最多 1 张" in zh(2, 2)[0]  # 310 waits for its script; the limit of 2 is not its own
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"schema": "agent_ladder_environment/1", "id": "t", "ladder": "md", "label": "MD", "list_name": "l",
+                               "effective": "2026-12-04", "pool": [1], "limits": {}}))
+    with pytest.raises(ValueError, match="build it again"):  # it merged the cards of a name
+        decks.load_environment(old)
 
 
 def test_ydk():
@@ -83,7 +110,7 @@ def test_kinds(cards, tmp_path):
 def test_kinds_of_series(cards, tmp_path):
     name = lambda text: {"zh": text, "en": text, "ja": text}
     for code, series in ((20, 7), (21, 9), (22, 11), (23, 12)):
-        cards[code] = replace(cards[10], code=code, base=code, series=(series,))
+        cards[code] = replace(cards[10], code=code, own=code, base=code, series=(series,))
     (tmp_path / "series.json").write_text(json.dumps({f"{n:x}": [f"S{n}"] * 3 for n in (7, 9, 11, 12)}))
 
     def rules(**more):
@@ -109,9 +136,9 @@ def test_kinds_of_series(cards, tmp_path):
 
 def test_a_type_is_shown_with_one_card_whichever_deck_comes(cards, tmp_path):
     name = lambda text: {"zh": text, "en": text, "ja": text}
-    cards[40] = replace(cards[10], code=40, base=40, series=(0x1009, 9))  # of a part of series 9
-    cards[41] = replace(cards[10], code=41, base=41, series=(11,))
-    cards[42] = replace(cards[10], code=42, base=42, series=(11,), type=decks.MONSTER | decks.TOKEN, attack=9999)  # no card of a deck
+    cards[40] = replace(cards[10], code=40, own=40, base=40, series=(0x1009, 9))  # of a part of series 9
+    cards[41] = replace(cards[10], code=41, own=41, base=41, series=(11,))
+    cards[42] = replace(cards[10], code=42, own=42, base=42, series=(11,), type=decks.MONSTER | decks.TOKEN, attack=9999)  # no card of a deck
     (tmp_path / "series.json").write_text(json.dumps({code: [text] * 3 for code, text in (("7", "Seven"), ("9", "Nine"), ("1009", "Part"), ("b", "Eleven"))}))
     (tmp_path / "icons.json").write_text(json.dumps({  # as tools/build_icons.py leaves it; 404 and 999 are cards that the database does not have
         "themes": {"ritual": 9, "beasts": 999}, "series": {"9": 200, "b": 404}, "names": {"ritualbeasts": 30, "plainrituals": 29}}))

@@ -4,6 +4,10 @@ import argparse
 import json
 from pathlib import Path
 import sqlite3
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ladder_server import decks  # noqa: E402
 
 NORMAL, TOKEN, EFFECT, PENDULUM = 0x10, 0x4000, 0x20, 0x1000000
 
@@ -11,19 +15,19 @@ NORMAL, TOKEN, EFFECT, PENDULUM = 0x10, 0x4000, 0x20, 0x1000000
 def missing(cards, scripts, environments):
     have = {path.stem for path in Path(scripts).glob("c*.lua")}
     with sqlite3.connect(f"file:{cards}?mode=ro", uri=True) as db:
-        rows = {code: (alias, kind) for code, alias, kind in db.execute("SELECT id, alias, type FROM datas")}
+        rows = dict(db.execute("SELECT id, type FROM datas"))
         names = dict(db.execute("SELECT id, name FROM texts"))
     out = {}
     for path in environments:
-        environment = json.loads(Path(path).read_text())
+        environment = decks.load_environment(path)  # the pool has each card by itself, so each needs its own script
         lost = []
-        for code in environment["pool"]:
-            alias, kind = rows.get(code, (0, 0))
+        for code in sorted(environment.pool):
+            kind = rows.get(code, 0)
             if kind & (NORMAL | TOKEN) and not kind & (EFFECT | PENDULUM):
                 continue
-            if code not in rows or not {f"c{code}", f"c{alias}"} & have:
+            if code not in rows or f"c{code}" not in have:
                 lost.append((code, names.get(code)))
-        out[environment["id"]] = lost
+        out[environment.id] = lost
     return out
 
 

@@ -1057,7 +1057,7 @@ class Ladder:
         async with self.art_locks.setdefault(code, asyncio.Lock()):
             if path.is_file():
                 return path
-            for candidate in dict.fromkeys((code, self.cards[code].base if code in self.cards else code)):
+            for candidate in dict.fromkeys((code, self.cards[code].own if code in self.cards else code)):
                 try:
                     async with self.http.get(ART.format(candidate)) as response:
                         payload = await response.read() if response.status == 200 else b""
