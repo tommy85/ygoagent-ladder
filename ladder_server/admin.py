@@ -151,7 +151,7 @@ class Admin:
         found = await asyncio.to_thread(usage.report, self.ladder.data / "ladder.sqlite3", min(max(int(request.query.get("days", 30)), 1), 3650))
         return web.json_response({
             **found, "now": time.time(), "test": self.ladder.config.get("test", False), "rooms": self.ladder.config["max_rooms"],
-            "online": len({row["name"] for row in self.ladder.entries("e.id IN (SELECT value FROM json_each(?)) AND NOT c.sparring", json.dumps(list(online)))})})
+            "online": len({row["name"].lower() for row in self.ladder.entries("e.id IN (SELECT value FROM json_each(?)) AND NOT c.sparring", json.dumps(list(online)))})})
 
     # actions
 
