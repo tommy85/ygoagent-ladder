@@ -88,10 +88,9 @@ engine=$(port engine YGOPRO_PORT) gateway=$(port gateway --tcp-port) web=$(port 
 [ -s "$base/.version" ] || cp "$root/ENGINE" "$base/.version"
 if [ -e "$base/.trying" ] || grep -qs '"state": "running", "step": "restart"' "$state/ladder/cards.json"; then
     step=restart stopped=1  # the last run was cut off while it changed the cards: they stay if the services run with them
-    up || fail "the services did not start after an update that was cut off"
+    { known && up; } || fail "the services did not start after an update that was cut off"
     stopped= step=fetch
     rm -f "$base/.trying"
-    known
 fi
 resume && paused=
 note state=running step=fetch detail= stuck= began=now
@@ -99,10 +98,14 @@ note state=running step=fetch detail= stuck= began=now
 # what comes from outside is fetched without rights, and only plain files are taken over
 fetched=$work/fetched && install -d -o ladder "$fetched"
 outside() { (cd "$fetched" && as_ladder env HOME="$fetched" GIT_TERMINAL_PROMPT=0 timeout 900 "$@"); }
-thrice() { "$@" || { sleep 60; "$@"; } || { sleep 60; "$@"; }; }  # a transfer breaks off now and then; git removes what it began
-thrice outside git clone -q --depth 1 "$library" library || fail "could not fetch $library"
-thrice outside git clone -q --depth 1 --filter=blob:none --sparse "$new" new && thrice outside git -C new sparse-checkout set --no-cone '/script/*.lua' \
-    || fail "could not fetch $new"
+get_library() { rm -rf "$fetched/library" && outside git clone -q --depth 1 "$library" library; }
+get_new() {
+    rm -rf "$fetched/new" && outside git clone -q --depth 1 --filter=blob:none --sparse "$new" new \
+        && outside git -C new sparse-checkout set --no-cone '/script/*.lua'
+}
+thrice() { "$@" || { sleep 60; "$@"; } || { sleep 60; "$@"; }; }  # a transfer breaks off now and then
+thrice get_library || fail "could not fetch $library"
+thrice get_new || fail "could not fetch $new"
 outside curl -fsSL --retry 3 -D headers -o cards.cdb "$database" || fail "could not fetch $database"
 mkdir -p "$work/base/script"
 for from in library new/script; do
@@ -126,10 +129,11 @@ note "scripts_newest=$scripts" "cards_newest=$cards" "core=$core" "core_newest=$
 [ "$core" = "$core_newest" ] || echo "note: core $core is installed, $core_newest is on npm; update it in a test copy of the engine first"
 
 if [ "$changed" = 0 ] && [ "$cards_changed" = 0 ]; then
-    [ "$(cat "$root/ENGINE")" = "$version" ] || { echo "$version" > "$base/.version" && known; }  # only the number is new
-    note state=same ended=now
+    installed=$(cat "$base/.version")  # commits that changed no script do not change its name
+    scripts=${installed#*, scripts } cards=${installed##*, cards }
+    note state=same "scripts_newest=${scripts%, cards *}" "cards_newest=$cards" ended=now
     complete=1
-    echo "nothing new: $version"
+    echo "nothing new: $installed"
     exit
 fi
 if [ -z "$asked" ]; then
