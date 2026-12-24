@@ -99,8 +99,9 @@ note state=running step=fetch detail= stuck= began=now
 # what comes from outside is fetched without rights, and only plain files are taken over
 fetched=$work/fetched && install -d -o ladder "$fetched"
 outside() { (cd "$fetched" && as_ladder env HOME="$fetched" GIT_TERMINAL_PROMPT=0 timeout 900 "$@"); }
-outside git clone -q --depth 1 "$library" library || fail "could not fetch $library"
-outside git clone -q --depth 1 --filter=blob:none --sparse "$new" new && outside git -C new sparse-checkout set --no-cone '/script/*.lua' \
+thrice() { "$@" || { sleep 60; "$@"; } || { sleep 60; "$@"; }; }  # a transfer breaks off now and then; git removes what it began
+thrice outside git clone -q --depth 1 "$library" library || fail "could not fetch $library"
+thrice outside git clone -q --depth 1 --filter=blob:none --sparse "$new" new && thrice outside git -C new sparse-checkout set --no-cone '/script/*.lua' \
     || fail "could not fetch $new"
 outside curl -fsSL --retry 3 -D headers -o cards.cdb "$database" || fail "could not fetch $database"
 mkdir -p "$work/base/script"
