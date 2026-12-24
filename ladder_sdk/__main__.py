@@ -228,7 +228,7 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
     while failures or not stop.is_set():  # when another slot stops the program, a match that broke off is still taken up again
         try:
             with seats.outside(slot):
-                answer = lobby.wait(entry, slot, wanted, done, sparring)
+                answer = lobby.wait(entry, slot, wanted, done, sparring, last if stop.is_set() else None)
         except LobbyError as problem:
             log(say(f"天梯拒绝了请求：{problem}", f"the ladder refused: {problem}", f"ラダーに拒否されました：{problem}"))
             stop.set()

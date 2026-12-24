@@ -744,11 +744,15 @@ def test_absent_agents_void_and_dropped_agents_lose(world, monkeypatch):
         await t.event(first["id"], 1, "a", GOOD)
         await t.ladder.watch()
         assert t.store.match(first["id"])["status"] == "playing"  # still allowed to come back
+        back = lambda: t.post("/api/wait", {"entry": a["entry"], "slot": "s", "deck": a["deck"], "back": first["id"]}, a["key"])
+        assert (await back())["match"]["id"] == first["id"]
         session["connections"]["a"]["disconnected_at"] -= 200
         t.ladder.born -= 1000
         await t.ladder.watch()
         games = t.store.all("SELECT winner, reason FROM games WHERE match=? ORDER BY number", first["id"])
         assert games == [{"winner": "a", "reason": "lp"}, {"winner": "b", "reason": "disconnect"}]
+        began = time.monotonic()  # who comes back for that match alone is told at once that it is over, and is in no queue
+        assert await back() == {"match": None, "season": "open"} and time.monotonic() - began < 1 and not t.ladder.queue_now()
         third, _ = await t.pair(a, b)
         t.gateway.sessions["s4"].update(status="dueling", connections={
             side: {"connected": False, "disconnected_at": time.time() - 500} for side in "ab"})

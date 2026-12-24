@@ -340,20 +340,20 @@ def test_a_match_that_broke_off_is_played_on_when_another_slot_stops_the_program
                 seats.stop.set()  # another slot's agent failed just then
                 raise ConnectionError("reset")
 
-    def wait(*_):
-        asked.append(1)
+    def wait(entry, slot, deck, done, sparring, back):
+        asked.append(back)
         return answers.pop(0) if answers else {"match": None}
 
     monkeypatch.setattr(duel, "Match", Match)
     monkeypatch.setattr(command, "AGAIN", (0,))
     play = lambda: command.play_slot(SimpleNamespace(wait=wait), SimpleNamespace(name="x"), 1, lambda: "deck", None, None, "s", seats)
     play()
-    assert plays == [False, True] and len(asked) == 2  # and no new match after it
+    assert plays == [False, True] and asked == [None, 7]  # it asks for that match alone, and for no new one after it
     seats.stop.clear()
     plays.clear()
     answers.append({"match": {"id": 8, "deck": {"name": "d"}}})  # this one is over when the slot comes back
     play()
-    assert plays == [False] and len(asked) == 4
+    assert plays == [False] and asked[2:] == [None, 8]
 
 
 @pytest.mark.parametrize("answer, told", [

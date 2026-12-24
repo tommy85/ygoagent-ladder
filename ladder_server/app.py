@@ -312,6 +312,8 @@ class Ladder:
             match = self.store.match_of_slot(slot)
         if match:
             return self.hand(match, slot)
+        if body.get("back"):  # since SDK 1.7: it came back for a match that broke off, which is over, and wants no other
+            return web.json_response({"match": None, "season": "open"})
         future = self.opening.get(slot)  # asked again while its room is being opened: the same match answers both
         if not future:
             sdk.refuse_old(request)  # it was let in before the update; a match it already has is still played

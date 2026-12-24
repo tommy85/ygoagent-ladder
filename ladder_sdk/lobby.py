@@ -72,11 +72,12 @@ class Lobby:
     def enter(self, ladder, agent, version, decks):
         return self.patiently("/api/enter", {"ladder": ladder, "agent": agent, "version": version, "decks": decks})
 
-    def wait(self, entry, slot, deck, done=None, sparring="auto"):
+    def wait(self, entry, slot, deck, done=None, sparring="auto", back=None):
         """done: the match just played here; the server may learn of its end a little later than the agents do.
         sparring: "auto" to meet participants, and the ladder's sparring partner when there is none; "never" for
-        participants only; "only" for the partner only."""
-        return self.patiently("/api/wait", {"entry": entry, "slot": slot, "deck": deck, "done": done, "sparring": sparring})
+        participants only; "only" for the partner only.
+        back: the match that broke off here, to get it again if it still runs and no other one."""
+        return self.patiently("/api/wait", {"entry": entry, "slot": slot, "deck": deck, "done": done, "sparring": sparring, **({"back": back} if back else {})})
 
     def leave(self, slots):
         """The program is ending: the ladder takes these slots out of its queue at once. A slot that only stops asking
