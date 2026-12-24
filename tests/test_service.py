@@ -934,6 +934,9 @@ def test_the_pause_of_an_update_is_not_lifted_by_hand(world):
         pause.write_text("deploy\n")  # as deploy/drain.sh does
         assert await seen() == (True, True)
         assert "自动恢复" in (await act(400, action="resume"))["error"]["zh"] and pause.exists()
+        await act(action="pause")  # now it is the administrator's own, and the update leaves it
+        assert await seen() == (True, False) and pause.read_text() == ""
+        pause.write_text("deploy\n")
         os.utime(pause, (time.time() - 7300,) * 2)  # the update did not live to lift it
         assert await seen() == (True, False)
         await act(action="resume")

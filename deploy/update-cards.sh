@@ -9,7 +9,8 @@
 # --service, for agent-ladder-cards.service: does it when the administrator asked on the page (the file UPDATE_CARDS),
 # or when a week has passed and AUTO_CARDS is there; otherwise it only looks what is new.
 # What it found and did stands in cards.json, which the administrator's page shows. Old and new cards change places in
-# one step: a run that is cut off, by a loss of power for one, leaves either whole, and the next run tidies up.
+# one step. Each set holds its name (.version), and a new one also ".trying" until the services have run with it: a run
+# that is cut off, by a loss of power for one, leaves a whole set in place, and the next run sees whether it works.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=${here%/ladder}
@@ -37,17 +38,31 @@ libc, exchange = ctypes.CDLL(None, use_errno=True), 2
 if libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), exchange): sys.exit(os.strerror(ctypes.get_errno()))' "$base" "$base.new"
 }
 known() {  # what else goes with the cards in place
-    install -m 644 "$base/cards.cdb" "$edopro" \
+    cp "$base/.version" "$root/ENGINE" && install -m 644 "$base/cards.cdb" "$edopro" \
         && python3 "$here/tools/check_scripts.py" --write --cards "$base/cards.cdb" --scripts "$base/script" "$here"/environments/*.json
 }
-put() { swap && swapped=1 && known && echo "$version" > "$root/ENGINE"; }
-back() {
-    if [ -n "$swapped" ]; then swap || return 1; swapped=; fi
+back() {  # the old cards again, if the new ones are in place
+    if [ -e "$base/.trying" ]; then swap || return 1; fi
     touch "$base/cards.cdb"  # not tried again by itself for a week
-    echo "$before" > "$root/ENGINE"
     known || true
 }
+port() { grep -oE -- "$2[ =][0-9]+" "/etc/systemd/system/$name-$1.service" | head -1 | grep -oE '[0-9]+$'; }
+answer() {
+    (: < "/dev/tcp/127.0.0.1/$engine") 2> /dev/null && (: < "/dev/tcp/127.0.0.1/$gateway") 2> /dev/null \
+        && curl -fs -m 10 -o /dev/null "http://127.0.0.1:$web/api/ladders" || return 1
+    for service in "${services[@]}"; do systemctl is-active -q "$service" || return 1; done
+}
+up() {  # all three run, and still do a little later
+    systemctl start "${services[@]}" || return 1
+    for _ in $(seq 30); do
+        sleep 3
+        answer && sleep 3 && answer && return 0
+    done
+    return 1
+}
 finish() {
+    trap '' HUP INT TERM  # it ends what it has begun
+    trap - ERR
     set +e
     if [ -n "$stopped" ]; then
         systemctl stop "${services[@]}"
@@ -56,7 +71,7 @@ finish() {
     fi
     resume
     rm -rf "$work"
-    [ -n "$swapped" ] && [ -z "$complete" ] || rm -rf "$base.new"  # the old cards, if they could not be put back
+    [ -e "$base/.trying" ] || rm -rf "$base.new"  # else it holds the old cards, which could not be put back
     [ -n "$complete" ] || note state=failed "step=$step" "detail=${detail:-cut off}" ended=now
 }
 asked=1
@@ -64,11 +79,21 @@ if [ "${1:-}" = --service ]; then
     asked=; [ ! -e "$state/ladder/UPDATE_CARDS" ] || { rm -f "$state/ladder/UPDATE_CARDS"; asked=1; }
 fi
 exec 9> "/run/lock/$name.lock" && flock -w 7200 9  # one at a time, and not while install.sh runs
-step=fetch stopped= swapped= complete= before=$(cat "$root/ENGINE") work=$(mktemp -d) && chmod 755 "$work"
+step=fetch stopped= complete= work=$(mktemp -d) && chmod 755 "$work"
 trap finish EXIT
+trap 'detail=${detail:-"line $LINENO: $BASH_COMMAND"}' ERR
 leftover
-# the last run was cut off while the services were stopped
-! grep -qs '"state": "running", "step": "restart"' "$state/ladder/cards.json" || systemctl start "${services[@]}"
+engine=$(port engine YGOPRO_PORT) gateway=$(port gateway --tcp-port) web=$(port web --port) || true
+[ -n "$engine" ] && [ -n "$gateway" ] && [ -n "$web" ] || fail "the services do not tell their ports"
+[ -s "$base/.version" ] || cp "$root/ENGINE" "$base/.version"
+if [ -e "$base/.trying" ] || grep -qs '"state": "running", "step": "restart"' "$state/ladder/cards.json"; then
+    step=restart stopped=1  # the last run was cut off while it changed the cards: they stay if the services run with them
+    up || fail "the services did not start after an update that was cut off"
+    stopped= step=fetch
+    rm -f "$base/.trying"
+    known
+fi
+resume && paused=
 note state=running step=fetch detail= stuck= began=now
 
 # what comes from outside is fetched without rights, and only plain files are taken over
@@ -80,13 +105,14 @@ outside git clone -q --depth 1 --filter=blob:none --sparse "$new" new && outside
 outside curl -fsSL --retry 3 -D headers -o cards.cdb "$database" || fail "could not fetch $database"
 mkdir -p "$work/base/script"
 for from in library new/script; do
-    find "$fetched/$from" -maxdepth 1 -type f -name '*.lua' -exec cp -t "$work/base/script/" {} +
+    find "$fetched/$from" -maxdepth 1 -type f -name '*.lua' -exec cp -t "$work/base/script/" {} + || fail "no scripts in $from"
 done
 cp "$fetched/cards.cdb" "$work/base/"
 chmod -R a+rX "$work/base"
 count=$(find "$work/base/script" -name 'c*.lua' | wc -l) rows=$(as_ladder sqlite3 -readonly "$work/base/cards.cdb" 'SELECT COUNT(*) FROM datas' || echo 0)
 [ "$count" -gt 13000 ] && [ "$rows" -gt 15000 ] || fail "an incomplete download: $count scripts, $rows cards"
-scripts=$(outside git -C library log -1 --format='%h (%cs)' --abbrev=8)
+last() { outside git -C "$1" log -1 --format="$2" --abbrev=8; }
+scripts="$(last library %h)+$(last new %h) ($({ last library %cs; last new %cs; } | sort | tail -1))"
 cards=$(date -d "$(grep -i '^last-modified:' "$fetched/headers" | tail -1 | cut -d: -f2-)" +%F)
 core=$(cd "$root/engine" && $node -p 'JSON.parse(require("fs").readFileSync("node_modules/koishipro-core.js/package.json")).version')
 core_newest=$(outside curl -fsSL --retry 3 https://registry.npmjs.org/koishipro-core.js/latest | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])' || echo "?")
@@ -99,7 +125,7 @@ note "scripts_newest=$scripts" "cards_newest=$cards" "core=$core" "core_newest=$
 [ "$core" = "$core_newest" ] || echo "note: core $core is installed, $core_newest is on npm; update it in a test copy of the engine first"
 
 if [ "$changed" = 0 ] && [ "$cards_changed" = 0 ]; then
-    [ "$before" = "$version" ] || { known && echo "$version" > "$root/ENGINE"; }  # only the number is new, or a run was cut off
+    [ "$(cat "$root/ENGINE")" = "$version" ] || { echo "$version" > "$base/.version" && known; }  # only the number is new
     note state=same ended=now
     complete=1
     echo "nothing new: $version"
@@ -125,24 +151,10 @@ rsync -a --exclude /script --exclude /cards.cdb "$base/" "$base.new/"  # what el
 rsync -a "$work/base/" "$base.new/"
 chown -R root:root "$base.new"
 chmod -R a+rX,go-w "$base.new"
-touch "$base.new/cards.cdb"  # its time is that of the last update, or of the last that failed
+echo "$version" > "$base.new/.version"
+touch "$base.new/.trying" "$base.new/cards.cdb"  # the time of cards.cdb is that of the last update, or of the last that failed
+sync -f "$base.new"  # else a loss of power could keep the exchange and lose the contents
 
-port() { grep -oE -- "$2[ =][0-9]+" "/etc/systemd/system/$name-$1.service" | head -1 | grep -oE '[0-9]+$'; }
-engine=$(port engine YGOPRO_PORT) gateway=$(port gateway --tcp-port) web=$(port web --port) || true
-[ -n "$engine" ] && [ -n "$gateway" ] && [ -n "$web" ] || fail "the services do not tell their ports"
-answer() {
-    (: < "/dev/tcp/127.0.0.1/$engine") 2> /dev/null && (: < "/dev/tcp/127.0.0.1/$gateway") 2> /dev/null \
-        && curl -fs -m 10 -o /dev/null "http://127.0.0.1:$web/api/ladders" || return 1
-    for service in "${services[@]}"; do systemctl is-active -q "$service" || return 1; done
-}
-up() {  # all three run, and still do a little later
-    systemctl start "${services[@]}" || return 1
-    for _ in $(seq 30); do
-        sleep 3
-        answer && sleep 3 && answer && return 0
-    done
-    return 1
-}
 step=wait
 note step=wait
 drain
@@ -150,8 +162,9 @@ step=restart
 note step=restart
 stopped=1
 systemctl stop "${services[@]}"
-{ put && up; } || fail "the services did not start with the new cards"
-stopped=
+{ swap && known; } || fail "the new cards could not be put in place"
+up || fail "the services did not start with the new cards"
+stopped= complete=1
+rm "$base/.trying"
 note state=done updated=now ended=now
-complete=1
 echo "$version"

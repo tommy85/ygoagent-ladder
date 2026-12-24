@@ -15,4 +15,4 @@ drain() {
     echo "$detail" >&2
     exit 1
 }
-resume() { [ -z "$paused" ] || rm -f "$state/ladder/PAUSE"; }
+resume() { [ -z "$paused" ] || [ "$(cat "$state/ladder/PAUSE" 2> /dev/null)" != deploy ] || rm -f "$state/ladder/PAUSE"; }

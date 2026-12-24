@@ -166,7 +166,7 @@ class Ladder:
         return (self.data / name).exists()
 
     def set_switch(self, name, on):
-        (self.data / name).touch() if on else (self.data / name).unlink(missing_ok=True)
+        (self.data / name).write_text("") if on else (self.data / name).unlink(missing_ok=True)  # a pause of deploy/drain.sh becomes the administrator's
 
     def sort_decks(self):
         """Give the decks of the running seasons their types again, after the rules changed."""
