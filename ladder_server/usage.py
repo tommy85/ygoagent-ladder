@@ -40,9 +40,9 @@ def report(path, days, now=None):
                       "seconds": None, "new_players": 0, "new_versions": 0,
                       **dict.fromkeys(("visit", *COUNTED), None if counting is None or day < counting else 0)} for day in range(first, today + 1)}
 
-        # the participants that asked for a match or played one: their account, agent and version
+        # the participants that asked for a match or played one: their account, agent (its name in small letters, as the ladder tells agents apart) and version
         people = {entry: names for entry, *names in db.execute(
-            "SELECT e.id, g.account, g.name, g.id FROM entries e JOIN agents g ON g.id=e.agent JOIN accounts c ON c.id=g.account WHERE NOT c.sparring")}
+            "SELECT e.id, g.account, LOWER(g.name), g.id, g.name FROM entries e JOIN agents g ON g.id=e.agent JOIN accounts c ON c.id=g.account WHERE NOT c.sparring")}
         since, seen = min(first, today - max(WINDOWS) + 1), {}
         done = "FROM matches WHERE status='done' AND created>=? AND created<?"
         for day, entry in db.execute(f"SELECT {on('created')}, a {done} UNION SELECT {on('created')}, b {done} "
@@ -72,10 +72,10 @@ def report(path, days, now=None):
                                 "WHERE NOT c.sparring AND g.created>=? AND g.created<? GROUP BY 1"}.items():
             for day, n in db.execute(sql, span):
                 rows[day][what] = round(n)
-        for day, n in db.execute(  # the most at one time
-                f"SELECT {on('moment')}, MAX(n) FROM (SELECT moment, SUM(step) OVER (ORDER BY moment, step ROWS UNBOUNDED PRECEDING) AS n FROM ("
+        for day, n in db.execute(  # the most at one time, those among them that began the day before; one that ends ran until then
+                f"SELECT {on('moment')}, MAX(n - MIN(step, 0)) FROM (SELECT moment, step, SUM(step) OVER (ORDER BY moment, step ROWS UNBOUNDED PRECEDING) AS n FROM ("
                 "SELECT created AS moment, 1 AS step FROM matches WHERE created>=? AND created<? UNION ALL "
-                "SELECT finished, -1 FROM matches WHERE finished IS NOT NULL AND created>=? AND created<?)) GROUP BY 1", span * 2):
+                "SELECT finished, -1 FROM matches WHERE finished IS NOT NULL AND created>=? AND created<?)) GROUP BY 1", (begins(first - 1), span[1]) * 2):
             if day in rows:
                 rows[day]["most"] = n
         for day, what, who, n in db.execute("SELECT day, what, COUNT(*), SUM(n) FROM counts WHERE day>=? AND day<=? GROUP BY 1, 2", (first, today)):
@@ -83,7 +83,7 @@ def report(path, days, now=None):
                 rows[day][what] = who if what == "visit" else n
 
         waits = [(day, people[entry][0], seconds, times) for day, entry, seconds, times in db.execute(
-            "SELECT day, CAST(who AS INTEGER), SUM(CASE what WHEN 'waited' THEN n END), SUM(CASE what WHEN 'waits' THEN n END) FROM counts "
+            "SELECT day, CAST(who AS INTEGER), SUM(CASE what WHEN 'waited' THEN n ELSE 0 END), SUM(CASE what WHEN 'waits' THEN n ELSE 0 END) FROM counts "
             "WHERE what IN ('waits', 'waited') AND day>=? AND day<=? GROUP BY 1, 2", (first, today)) if entry in people and times]
         mean = lambda some: round(sum(wait[2] for wait in some) / sum(wait[3] for wait in some)) if some else None
         for day, row in rows.items():
@@ -96,9 +96,9 @@ def report(path, days, now=None):
         for account, name in db.execute("SELECT id, name FROM accounts"):
             mine = {day: found for day in rows if (found := [entry for entry in seen.get(day, ()) if people[entry][0] == account])}
             if mine:
-                n, last = played.get(account, (0, None))
-                players.append({"name": name, "days": len(mine), "matches": n, "last": last, "agents": sorted({people[entry][1] for found in mine.values() for entry in found}),
-                                "versions": len({people[entry][2] for found in mine.values() for entry in found}), "waited": mean([wait for wait in waits if wait[1] == account])})
+                (n, last), each = played.get(account, (0, None)), sorted(set().union(*mine.values()))
+                players.append({"name": name, "days": len(mine), "matches": n, "last": last, "agents": sorted({people[entry][1]: people[entry][3] for entry in each}.values()),
+                                "versions": len({people[entry][2] for entry in each}), "waited": mean([wait for wait in waits if wait[1] == account])})
         return {
             "days": list(rows.values()), "players": sorted(players, key=lambda player: -player["matches"]),
             "active": {who: [different(which, range(today - n + 1, today + 1)) for n in WINDOWS] for which, who in enumerate(("players", "agents"))},

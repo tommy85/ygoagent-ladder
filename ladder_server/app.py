@@ -192,6 +192,11 @@ class Ladder:
         if address and person(request):
             self.count("visit", usage.visitor(self.config["pvp_key"], rating.day(time.time()), address))
 
+    def fetched(self, request, what):
+        """A file was fetched: not its head only, and one that comes in pieces is counted once."""
+        if request.method == "GET" and request.headers.get("Range", "bytes=0-").startswith("bytes=0-"):
+            self.count(what)
+
     async def tally(self):
         if self.counts:
             self.store.count(self.counts)
@@ -1040,7 +1045,7 @@ class Ladder:
                          "このデュエルのリプレイは保管庫に移され、サーバーにはありません")
         if not game or not game["replay_sha256"] or not path.is_file():
             return error(404, "这一局没有录像", "this game has no replay", "このデュエルのリプレイはありません")
-        self.count("play" if request.headers.get("Origin") == PLAYER else "download" if person(request) else "fetch")
+        self.fetched(request, "play" if request.headers.get("Origin") == PLAYER else "download" if person(request) else "fetch")
         return web.FileResponse(path, headers={
             "Content-Type": "application/octet-stream", "X-SHA256": game["replay_sha256"], "Access-Control-Allow-Origin": PLAYER,
             "Content-Disposition": f'attachment; filename="{match}-{number}.yrp"'})
@@ -1052,7 +1057,7 @@ class Ladder:
         and what waits for that is held here."""
         season = self.season_or_404(request)
         agent, kind = (whole(request.query.get(key, "")) for key in ("agent", "deck"))
-        self.count("archive")
+        self.fetched(request, "archive")
         response = web.StreamResponse(headers={
             "Content-Type": "application/zip", "X-Accel-Buffering": "no",  # else nginx would first store it
             "Content-Disposition": f'attachment; filename="{season["ladder"]}-season{season["number"]}-replays.zip"'})
@@ -1143,7 +1148,7 @@ class Ladder:
         path = self.config["sdk"] if request.match_info["name"] == "sdk.zip" else None
         if not path or not Path(path).is_file():
             return error(404, "没有这个文件", "no such file", "このファイルはありません")
-        self.count("sdk")
+        self.fetched(request, "sdk")
         return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{request.match_info["name"]}"'})
 
     async def background(self, app):
