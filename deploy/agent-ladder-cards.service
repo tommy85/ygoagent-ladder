@@ -1,9 +1,13 @@
 [Unit]
 Description=Agent ladder: look for new card scripts and install them
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/opt/agent-ladder/ladder/deploy/update-cards.sh --service
 TimeoutStartSec=4h
+# time to put the old cards back when it is ended
+TimeoutStopSec=5min
 PrivateTmp=true
 ProtectHome=true

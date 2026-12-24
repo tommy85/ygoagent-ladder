@@ -39,6 +39,7 @@ grep -q refreshBeforeQuestion "${engine:-$root/engine}/dist/src/ygopro/ocgcore-w
 . "$here/deploy/drain.sh"
 trap resume EXIT
 exec 9> "/run/lock/$name.lock" && flock -w 7200 9  # not while update-cards.sh runs
+leftover
 
 id ladder >/dev/null 2>&1 || useradd --system --home-dir "$state" --shell /usr/sbin/nologin ladder
 install -d "$root" /var/www/acme

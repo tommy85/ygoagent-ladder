@@ -6,6 +6,7 @@ import hmac
 import http.server
 import io
 import json
+import os
 import sqlite3
 import struct
 import threading
@@ -914,6 +915,29 @@ def test_the_administrator_asks_for_new_cards(world):
         await act(action="cards-by-hand")
         (t.path / "data/cards.json").write_text("{")
         assert (await cards())["cards"] == {"asked": True, "auto": False}
+    scenario(world, body)
+
+
+def test_the_pause_of_an_update_is_not_lifted_by_hand(world):
+    async def body(t):
+        pause = t.path / "data/PAUSE"
+        act = lambda status=200, **what: t.post("/api/admin/act", what, status=status)
+
+        async def seen():
+            page = await t.get("/api/admin/overview")
+            return page["paused"], page["deploying"]
+        await t.post("/api/admin/login", {"key": "admin-key"})
+        assert await seen() == (False, False)
+        await act(action="pause")
+        assert await seen() == (True, False)
+        await act(action="resume")
+        pause.write_text("deploy\n")  # as deploy/drain.sh does
+        assert await seen() == (True, True)
+        assert "自动恢复" in (await act(400, action="resume"))["error"]["zh"] and pause.exists()
+        os.utime(pause, (time.time() - 7300,) * 2)  # the update did not live to lift it
+        assert await seen() == (True, False)
+        await act(action="resume")
+        assert await seen() == (False, False)
     scenario(world, body)
 
 

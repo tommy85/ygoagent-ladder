@@ -115,10 +115,11 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
   - 所以这台机器上 `ROOMS` 不要超过 48，32 以内留有余量。全程网页接口延迟 8 到 20 毫秒。
   - 一局录像平均 0.74 KB，在磁盘上占一个 4 KB 的块；连数据库在内一场比赛约 10 KB。录像文件小，先用完的是文件数：这台虚机的磁盘（118 GB）一共能放 780 万个文件，零散录像约能放 370 万场，这时才用掉 37 GB 左右。打完后三天内网关还留着一份副本，约 40 KB 一场。
   - 每打完一场计分的比赛要重算一次全赛季的 Elo，耗时随“agent 版本 × 卡组类型”的组合数增长：约 200 个组合 35 毫秒，500 个 0.2 秒，1000 个 0.7 秒，2000 个 4 秒。组合数接近 1000 时要先把这一步改成后台计算。
-- **退回旧版**：退到没有陪练和故障检查的版本（`473908e` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-windbot.service agent-ladder-watch.timer`，否则这两个服务会反复报错。数据库不用改。
-- **更新脚本和卡片**：在管理页的“卡片脚本和引擎”里点“检查并更新”，或者在虚机上运行 `sudo bash /opt/agent-ladder/ladder/deploy/update-cards.sh`。
+- **退回旧版**：退到没有陪练和故障检查的版本（`473908e` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-windbot.service agent-ladder-watch.timer`，否则这两个服务会反复报错。退到没有自动更新脚本的版本（`9481cb1` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-cards.timer agent-ladder-cards.path`，否则旧的更新脚本每天会停一次服，把卡片脚本换回以前的来源。数据库不用改。
+- **更新脚本和卡片**：在管理页的“卡片脚本和引擎”里点“检查并更新”，或者在虚机上运行 `sudo -u ladder touch /var/lib/agent-ladder/ladder/UPDATE_CARDS`，两者一样，都由系统服务执行，ssh 断开也不影响；过程看 `journalctl -u agent-ladder-cards`。
   - 脚本取自 MyCard 正式服的脚本库 [ygopro-scripts-888](https://code.moenext.com/mycard/ygopro-scripts-888)，再叠上先行卡仓库 [pre-release-database-cdb](https://code.moenext.com/mycard/pre-release-database-cdb) 的脚本，两边都有时以后者为准。播放录像的 Neos 用的是同一套。需要虚机上有 `git`。
-  - 先下载和检查，这时天梯照常运行：每张卡的脚本都要能加载，最近 200 局录像重放时不能有脚本错误，走法和原来不同的不能超过四分之一。通过后才暂停匹配，等进行中的比赛打完，换上并重启。没有变化就不重启。换上后服务起不来时，自动退回原来的脚本。
+  - 先下载和检查，这时天梯照常运行：每张卡的脚本都要能加载，最近 200 局录像重放时不能有新出现的脚本错误，走法和现用脚本不同的不能超过四分之一。通过后才暂停匹配，等进行中的比赛打完，换上并重启，重启约半分钟。没有变化就不重启。换上后有服务起不来时，自动退回原来的脚本。
+  - 更新中途断电或进程被杀掉时，现用的脚本要么全是旧的，要么全是新的。下一次运行（开机 5 分钟后，或每天 05:10）会恢复匹配并收拾残留。更新时的暂停在管理页上不能手动恢复，超过两小时才可以。
   - 管理页上打开“每周自动更新”后，`agent-ladder-cards.timer` 每天 05:10 检查，距上次更新满一周才装。关着时只检查，不安装。失败时管理页的“故障”会提示，原因写在同一块里。
   - 更新前的录像重放时，少数会和新脚本对不上。
 - **更新 ocgcore**：管理页会提示 npm 上有没有新版本，不会自动更换。先在引擎的副本里升级，装到测试服试打，再用 `install.sh` 换上。

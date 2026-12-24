@@ -100,6 +100,14 @@ class Admin:
             value = {}
         return {**value, "asked": self.ladder.switch("UPDATE_CARDS"), "auto": self.ladder.switch("AUTO_CARDS")}
 
+    def deploying(self):
+        """Whether deploy/install.sh or update-cards.sh holds the pause. It lifts it itself; after two hours it did not live to do so."""
+        pause = self.ladder.data / "PAUSE"
+        try:
+            return pause.read_text() == "deploy\n" and time.time() - pause.stat().st_mtime < 7200
+        except (OSError, ValueError):
+            return False
+
     async def overview(self, request):
         self.allow(request)
         engine, gateway = await asyncio.gather(self.ladder.engine_up(), self.gateway_up())
@@ -123,7 +131,7 @@ class Admin:
                          "no_script": len(e.no_script)} for e in self.ladder.environments.values()]
         return web.json_response({
             "now": time.time(), "test": self.ladder.config.get("test", False), "engine": self.ladder.engine, "engine_up": engine, "gateway_up": gateway,
-            "paused": self.ladder.switch("PAUSE"), "auto_approve": self.ladder.switch("AUTO_APPROVE"), "rooms": self.ladder.config["max_rooms"], "machine": self.machine(),
+            "paused": self.ladder.switch("PAUSE"), "deploying": self.deploying(), "auto_approve": self.ladder.switch("AUTO_APPROVE"), "rooms": self.ladder.config["max_rooms"], "machine": self.machine(),
             "waiting": [{"ladder": entry["ladder"], "agent": f"{entry['name']} {entry['version']}", "deck": deck["name"]}
                         for entry, deck, *_ in self.ladder.waiting.values()],
             "playing": self.store.all(matches, "playing", 100), "done": self.store.all(matches, "done", 10), "void": self.store.all(void, "void", 30),
@@ -170,6 +178,9 @@ class Admin:
         elif action == "robot-off":
             notify.set_address(self.ladder.data, None)
         elif action in ("pause", "resume"):
+            if action == "resume" and self.deploying():
+                raise Refused("正在安装或更新，完成后会自动恢复匹配", "the ladder is being updated; matchmaking resumes by itself afterwards",
+                              "更新中です。終わるとマッチングは自動で再開します")
             self.ladder.set_switch("PAUSE", action == "pause")
         elif action in ("approve-all", "approve-each"):
             self.ladder.set_switch("AUTO_APPROVE", action == "approve-all")

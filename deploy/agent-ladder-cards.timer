@@ -4,6 +4,8 @@ Description=Agent ladder: look for new card scripts, every day
 [Timer]
 OnCalendar=*-*-* 05:10
 Persistent=true
+# puts in order what a loss of power left of an update
+OnBootSec=5min
 
 [Install]
 WantedBy=timers.target
