@@ -21,9 +21,9 @@ def cards(tmp_path):
         db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(100,3,0,7,33,100)")
         db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(101,3,100,7,33,100)")  # another artwork of card 100
         db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(200,3,0,9,?,5000)", (0x41,))  # fusion
-        for code, alias in ((300, 20), (301, 300), (310, 2), (320, 21), (5405694, 0), (5405695, 5405694)):
+        for code, alias in ((115, 100), (120, 100), (300, 20), (301, 300), (310, 2), (320, 21), (330, 22), (5405694, 0), (5405695, 5405694)):
             db.execute("INSERT INTO datas(id, ot, alias, setcode, type, atk) VALUES(?,3,?,7,33,100)", (code, alias))
-        db.executemany("INSERT INTO texts VALUES(?,?)", [(i, f"card {i}") for i in (*range(1, 31), 100, 101, 200, 300, 301, 310, 320, 5405694, 5405695)])
+        db.executemany("INSERT INTO texts VALUES(?,?)", [(i, f"card {i}") for i in (*range(1, 31), 100, 101, 115, 120, 200, 300, 301, 310, 320, 330, 5405694, 5405695)])
     return decks.load_cards(path)
 
 
@@ -31,8 +31,8 @@ def cards(tmp_path):
 def environment(tmp_path):
     path = tmp_path / "e.json"
     path.write_text(json.dumps({"schema": "agent_ladder_environment/2", "id": "t", "ladder": "md", "label": "MD", "list_name": "l",
-                                "effective": "2026-12-04", "pool": [*range(1, 30), 100, 200, 300, 310, 5405695], "limits": {"2": 1, "3": 0, "300": 1},
-                                "no_script": [310]}))
+                                "effective": "2026-12-04", "pool": [*range(1, 30), 100, 200, 300, 310, 330, 5405695], "limits": {"2": 1, "3": 0, "300": 1},
+                                "no_script": [22, 310]}))
     return decks.load_environment(path)
 
 
@@ -62,6 +62,8 @@ def test_illegal_decks(cards, environment, change, word):
 def test_cards_of_one_name_are_three_together_and_each_has_its_own_limit(cards, environment, tmp_path):
     # 300 has the name of 20 by rule and is limited to one; 301 is another artwork of 300; 310 has the name of 2, which is limited
     assert [(cards[c].own, cards[c].base) for c in (20, 101, 300, 301, 5405695)] == [(20, 20), (100, 100), (300, 20), (300, 20), (5405695, 5405694)]
+    # another artwork is up to 19 away, as 黑魔术师 has them; 20 away is a card of its own with that name
+    assert [(cards[c].own, cards[c].base) for c in (115, 120)] == [(100, 100), (120, 100)]
     legal = [c for c in range(4, 17) for _ in range(3)]  # 39 cards
     zh = lambda *more: [problem[0] for problem in decks.check(deck(legal + list(more)), environment, cards)]
     assert zh(300, 20, 20) == [] and zh(20, 20, 20) == [] and zh(301, 20) == []  # the limit of 300 is not one of 20
@@ -70,11 +72,13 @@ def test_cards_of_one_name_are_three_together_and_each_has_its_own_limit(cards, 
     assert zh(20, 20, 20, 20) == ["card 20（20）放了 4 张，最多 3 张"]  # one card: said once
     both = decks.check(deck(legal + [300, 300, 20, 20]), environment, cards)
     assert [en for _, en, _ in both] == ["2 copies of card 300, the limit is 1", "4 cards with the name of card 20 (2 of 300, 2 of 20), at most 3 of one name together"]
-    assert all(ja not in (zh, en) for zh, en, ja in both)
+    assert both[1][2] == "カード 20 と同名のカードが合計 4 枚あります（300 が 2 枚、20 が 2 枚）。同名カードは合計 3 枚までです"
     # the pool and the scripts are about each card too
     assert "卡池" in zh(320)[0] and "card 320" in zh(320)[0]  # 21 is in the pool, 320 with its name is not
     assert zh(5405695) == [] and "卡池" in zh(5405694)[0]  # near its alias, and yet a card of its own
     assert "脚本" in zh(310)[0] and zh(2) == [] and "最多 1 张" in zh(2, 2)[0]  # 310 waits for its script; the limit of 2 is not its own
+    assert zh(330) == [] and "脚本" in zh(22)[0]  # 22 waits for its script; 330 with its name has its own
+    assert zh(100, 115, 101) == [] and zh(100, 100, 115, 101) == ["card 100（100）放了 4 张，最多 3 张"]
     old = tmp_path / "old.json"
     old.write_text(json.dumps({"schema": "agent_ladder_environment/1", "id": "t", "ladder": "md", "label": "MD", "list_name": "l",
                                "effective": "2026-12-04", "pool": [1], "limits": {}}))

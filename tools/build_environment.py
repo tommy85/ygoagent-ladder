@@ -17,8 +17,9 @@ from ladder_server import decks  # noqa: E402
 
 TOKEN = 0x4000
 STATUS = {"Forbidden": 0, "Limited 1": 1, "Limited 2": 2}
-# Rows whose passcode the source has wrong or leaves out.
-MD_FIXES = {"Barrel Dragon": 81480460, "Paleozoic Anomalocaris": 61307542, "Black Luster Soldier": 5405694}
+# Rows whose passcode the source has wrong or leaves out, by name or by the game's own number of the card.
+MD_FIXES = {"Barrel Dragon": 81480460, "Paleozoic Anomalocaris": 61307542,
+            "19092": 5405695}  # 混沌战士, the Normal Monster: a card of its own beside the Ritual Monster of that name
 
 
 def own_cards(path):
@@ -49,7 +50,7 @@ def md(args, cards):
             continue
         code = int(row.get("konamiID") or 0)
         if code not in cards:
-            code = MD_FIXES.get(row["name"], 0)
+            code = MD_FIXES.get(str(row.get("gameId")), MD_FIXES.get(row["name"], 0))
         if code not in cards:
             unresolved.append(row["name"])
             continue

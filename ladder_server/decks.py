@@ -43,15 +43,11 @@ def load_cards(path):
 
     def own(code):
         other = alias.get(code, 0)
-        return other if other and code not in OWN_CARDS and abs(other - code) < ARTWORKS else code
+        return other if other in alias and code not in OWN_CARDS and abs(other - code) < ARTWORKS else code
 
-    def named(code):
-        for _ in range(4):  # an artwork of a card that has another card's name takes two steps
-            code = own(code)
-            if not alias.get(code):
-                break
-            code = alias[code]
-        return code
+    def named(code):  # the card itself, then one step to the card whose name it has, as the client does
+        code = own(code)
+        return alias.get(code) or code
 
     cards = {}
     for code, _, kind, setcode, attack, name in rows:
@@ -136,11 +132,12 @@ def check(deck, environment, cards):
     for base, held in named.items():  # and cards of one name are three together
         count = sum(held.values())
         if len(held) > 1 and count > 3:
-            each = "、".join(f"{title(own)}（{own}）{n} 张" for own, n in held.items())
-            codes = ", ".join(f"{n} of {own}" for own, n in held.items())
-            problems.append((f"和{title(base)}同名的卡一共放了 {count} 张（{each}），同名卡合计最多 3 张",
-                             f"{count} cards with the name of card {base} ({codes}), at most 3 of one name together",
-                             f"カード {base} と同名のカードが合計 {count} 枚あります（{codes}）。同名カードは合計 3 枚までです"))
+            zh = "、".join(f"{title(own)}（{own}）{n} 张" for own, n in held.items())
+            en = ", ".join(f"{n} of {own}" for own, n in held.items())
+            ja = "、".join(f"{own} が {n} 枚" for own, n in held.items())
+            problems.append((f"和{title(base)}同名的卡一共放了 {count} 张（{zh}），同名卡合计最多 3 张",
+                             f"{count} cards with the name of card {base} ({en}), at most 3 of one name together",
+                             f"カード {base} と同名のカードが合計 {count} 枚あります（{ja}）。同名カードは合計 3 枚までです"))
     return list(dict.fromkeys(problems))
 
 
