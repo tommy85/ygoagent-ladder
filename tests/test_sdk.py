@@ -318,11 +318,42 @@ def test_a_broken_connection_is_taken_up_again_and_said_so(monkeypatch):
 
     monkeypatch.setattr(duel, "Match", Match)
     seats = command.Seats(["s"])
-    seats.stop = SimpleNamespace(is_set=lambda: False, wait=waits.append, set=lambda: None)
+    seats.leaving = SimpleNamespace(is_set=lambda: False, wait=waits.append)
     command.play_slot(SimpleNamespace(wait=lambda *_: answers.pop(0)), SimpleNamespace(name="x", sparring="auto"), 1, lambda: "deck", None, None, "s", seats)
     assert waits == [command.AGAIN[0], command.AGAIN[1], command.AGAIN[0]] and command.AGAIN[0] <= 2 and list(command.AGAIN) == sorted(command.AGAIN)
     assert ["again" in line for line in said] == [False, True, True, True, True, True, False]  # the match; broken twice; in again; broken; in again; the season
     assert "leave the program running" in said[1] and "connected again" in said[3] and "connected again" not in said[2]
+
+
+def test_a_match_that_broke_off_is_played_on_when_another_slot_stops_the_program(monkeypatch):
+    monkeypatch.setattr(command, "log", lambda text: None)
+    seats, plays, asked = command.Seats(["s", "other"]), [], []
+    answers = [{"match": {"id": 7, "deck": {"name": "d"}}}] * 2
+
+    class Match:
+        def __init__(self, match, module, cards, name, finished, joined):
+            pass
+
+        def play(self, waiting):
+            plays.append(seats.stop.is_set())
+            if len(plays) == 1:
+                seats.stop.set()  # another slot's agent failed just then
+                raise ConnectionError("reset")
+
+    def wait(*_):
+        asked.append(1)
+        return answers.pop(0) if answers else {"match": None}
+
+    monkeypatch.setattr(duel, "Match", Match)
+    monkeypatch.setattr(command, "AGAIN", (0,))
+    play = lambda: command.play_slot(SimpleNamespace(wait=wait), SimpleNamespace(name="x"), 1, lambda: "deck", None, None, "s", seats)
+    play()
+    assert plays == [False, True] and len(asked) == 2  # and no new match after it
+    seats.stop.clear()
+    plays.clear()
+    answers.append({"match": {"id": 8, "deck": {"name": "d"}}})  # this one is over when the slot comes back
+    play()
+    assert plays == [False] and len(asked) == 4
 
 
 @pytest.mark.parametrize("answer, told", [

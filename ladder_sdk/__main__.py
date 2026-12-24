@@ -69,7 +69,11 @@ class Picker:
 
     def __call__(self):
         with self.lock:
-            index = self.pick([d["name"] for d in self.decks]) if self.pick else self.turn % len(self.decks)
+            try:
+                index = self.pick([d["name"] for d in self.decks]) if self.pick else self.turn % len(self.decks)
+            except Exception:
+                traceback.print_exc()
+                raise SystemExit(say("agent 的 pick_deck 出错，停止参赛。", "the agent's pick_deck failed; leaving.", "エージェントの pick_deck でエラーが発生したため終了します。")) from None
             self.turn += 1
         try:
             index = None if isinstance(index, bool) else operator.index(index)  # any whole number, as NumPy's
@@ -206,13 +210,13 @@ def run_slot(lobby, args, entry, picker, module, cards, slot, seats):
     except Left:
         pass
     except SystemExit as problem:  # from Picker, or the agent called sys.exit(): in a thread Python would drop it without a word
+        seats.stop.set()
         log(problem.code if isinstance(problem.code, str) else
             say(f"agent 自己结束了程序（{problem.code}），停止参赛。", f"the agent asked to exit ({problem.code}); leaving.", f"エージェントが終了を要求しました（{problem.code}）。終了します。"))
+    except Exception:  # not the agent: play_slot and Picker answer for it
         seats.stop.set()
-    except Exception:  # only pick_deck gets here: play_slot answers for the rest of the agent
         traceback.print_exc()
-        log(say("agent 的 pick_deck 出错，停止参赛。", "the agent's pick_deck failed; leaving.", "エージェントの pick_deck でエラーが発生したため終了します。"))
-        seats.stop.set()
+        log(say("SDK 出错，停止参赛。请把上面的信息发给管理员。", "the SDK failed; leaving. Please send the lines above to the administrator.", "SDK でエラーが発生したため終了します。上の内容を管理者に送ってください。"))
     finally:
         seats.out(slot, ended=True)
 
@@ -221,7 +225,7 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
     from .duel import Match
     sparring = getattr(args, "sparring", "auto")
     failures, last, done, wanted, tell, stop = 0, None, None, picker(), Queue(sparring), seats.stop
-    while not stop.is_set():
+    while failures or not stop.is_set():  # when another slot stops the program, a match that broke off is still taken up again
         try:
             with seats.outside(slot):
                 answer = lobby.wait(entry, slot, wanted, done, sparring)
@@ -236,6 +240,7 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
                 return
             if "queue" in answer:
                 tell(answer["queue"])
+            failures = 0  # the match that broke off is over
             continue
         if match["id"] != last:
             failures, last, tell = 0, match["id"], Queue(sparring)
@@ -269,7 +274,7 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
                     f"match {match['id']}: disconnected (the opponent left, or the network failed): {problem}. Connecting again in {pause} s; leave the program running",
                     f"第 {match['id']} マッチの接続が切れました（相手の退出、または通信エラー）：{problem}。{pause} 秒後に自動で再接続します。プログラムはそのままにしてください"))
             with seats.outside(slot):
-                stop.wait(pause)
+                seats.leaving.wait(pause)
             continue
         except Exception:
             traceback.print_exc()
@@ -279,7 +284,7 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
             return
         finally:
             seats.games.pop(slot, None)
-        done, wanted = match["id"], picker()
+        failures, done, wanted = 0, match["id"], picker()
 
 
 def play(args):

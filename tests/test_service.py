@@ -699,13 +699,18 @@ def test_callbacks_must_be_signed_and_replays_must_hold_the_registered_decks(wor
         assert (await t.get("/api/ladders/md"))["matches"] == 0
         await t.get(f"/api/replays/{match}-1.yrp", 404)
         # the gateway may send a replay late, when the match is over and rated: its games are taken back
-        kept, late = [await finish(t, (a, b), "aa") for _ in range(2)]
+        won = []
+        for _ in range(2):  # a wins both, on whichever side it sits
+            won.append((await t.pair(a, b))[0]["id"])
+            for number in (1, 2):
+                await t.event(won[-1], number, "a" if t.store.match(won[-1])["a"] == a["entry"] else "b", GOOD)
+        kept, late = won
         rated = lambda: t.store.one("SELECT games, elo FROM entries WHERE id=?", a["entry"])
         before = rated()
         for _ in range(2):  # sent twice, as the gateway does when it gets no answer
             assert (await t.event(late, 2, "a", replay_of(MAIN, MAIN[1:] + [16]))).status == 200
         assert (t.store.match(late)["status"], t.store.match(late)["void_reason"]) == ("void", "deck")
-        assert before["games"] == 4 and rated()["games"] == 2 and abs(rated()["elo"] - rating.CENTER) < abs(before["elo"] - rating.CENTER)
+        assert before["games"] == 4 and rated()["games"] == 2 and rated()["elo"] < before["elo"]
         await t.post("/api/admin/login", {"key": "admin-key"})
         await t.post("/api/admin/act", {"action": "restore", "id": late})  # the administrator may see it otherwise
         assert rated()["games"] == 4 and t.store.match(late)["void_reason"] is None
