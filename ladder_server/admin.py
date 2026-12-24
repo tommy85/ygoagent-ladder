@@ -13,7 +13,7 @@ import time
 
 from aiohttp import ClientError, web
 
-from . import notify, sdk, watch
+from . import notify, sdk, usage, watch
 from .decks import Refused
 
 LOG = logging.getLogger("ladder")
@@ -41,7 +41,7 @@ class Admin:
 
     def routes(self):
         return [web.get("/admin", self.page), web.post("/api/admin/login", self.login), web.post("/api/admin/logout", self.logout),
-                web.get("/api/admin/overview", self.overview), web.post("/api/admin/act", self.act)]
+                web.get("/api/admin/overview", self.overview), web.get("/api/admin/usage", self.usage), web.post("/api/admin/act", self.act)]
 
     def allow(self, request):
         token = request.cookies.get(self.cookie, "")
@@ -143,6 +143,15 @@ class Admin:
                                       "FROM seasons s ORDER BY s.id DESC"),
             "themes": self.ladder.kinds.text(), "themes_changed": self.ladder.kinds.changed.exists(),
             "environments": environments, "cards": self.cards(), "log": list(self.recent.lines)[::-1]})
+
+    async def usage(self, request):
+        self.allow(request)
+        await self.ladder.tally()
+        online = {entry["id"] for entry, *_ in self.ladder.waiting.values()} | {match[side] for match in self.store.playing() for side in "ab"}
+        found = await asyncio.to_thread(usage.report, self.ladder.data / "ladder.sqlite3", min(max(int(request.query.get("days", 30)), 1), 3650))
+        return web.json_response({
+            **found, "now": time.time(), "test": self.ladder.config.get("test", False), "rooms": self.ladder.config["max_rooms"],
+            "online": len({row["name"] for row in self.ladder.entries("e.id IN (SELECT value FROM json_each(?)) AND NOT c.sparring", json.dumps(list(online)))})})
 
     # actions
 

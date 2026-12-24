@@ -19,7 +19,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
-from ladder_server import app as service, decks, notify, pairing, rating, sdk, watch
+from ladder_server import app as service, decks, notify, pairing, rating, sdk, usage, watch
 from ladder_server.store import Store
 
 KEY = "secret"
@@ -1652,3 +1652,85 @@ def test_admin(world):
         await t.post("/api/admin/logout", {})
         await t.get("/api/admin/overview", 401)
     scenario(world, body)
+
+
+def test_how_much_the_ladder_is_used(world):
+    browser = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0", "X-Real-IP": "192.0.2.7"}
+
+    async def body(t):
+        a, b = await t.agent("A"), await t.agent("B")
+        match = await finish(t, (a, b), "ab")
+        (t.path / "sdk.zip").write_bytes(b"zip")
+        replay = f"/api/replays/{match}-1.yrp"
+        for path, headers in (("/api/ladders", {}), ("/api/ladders/md", {}), ("/api/ladders/md/matches", {"X-Real-IP": "192.0.2.8"}),  # two visitors, and one of them opened the page
+                              ("/api/ladders", {"User-Agent": "ladder-sdk/1.7", "X-Real-IP": "192.0.2.9"}),
+                              ("/api/ladders", {"User-Agent": "Mozilla/5.0 HeadlessChrome/140.0", "X-Real-IP": "192.0.2.10"}),
+                              ("/api/ladders", {"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "X-Real-IP": "192.0.2.11"}),
+                              (replay, {}), (replay, {"Origin": service.PLAYER}), (replay, {"Origin": service.PLAYER}), (replay, {"User-Agent": "curl/8"}),
+                              ("/api/replays/99-1.yrp", {}), ("/api/ladders/md/replays.zip", {}), ("/files/sdk.zip", {})):
+            await (await t.client.get(path, headers=browser | headers)).read()
+        assert "192.0.2" not in repr(t.ladder.counts)
+        await t.get("/api/admin/usage", 401)
+        waiting = asyncio.create_task(t.wait(a))  # online, and no player of a match now
+        await until(lambda: t.ladder.waiting)
+        await look(t, online=1)
+        waiting.cancel()
+
+    async def look(t, online):
+        await t.post("/api/admin/login", {"key": "admin-key"})
+        found = await t.get("/api/admin/usage?days=7")
+        day = found["days"][0]
+        assert len(found["days"]) == 1 and found["online"] == online and found["rooms"] == 4
+        assert {what: day[what] for what in ("visit", "open", "play", "download", "fetch", "archive", "sdk")} == {
+            "visit": 2, "open": 1, "play": 2, "download": 1, "fetch": 1, "archive": 1, "sdk": 1}
+        assert (day["players"], day["agents"], day["rated"], day["unrated"], day["broken"], day["most"]) == (2, 2, {"md": 1}, 0, 0, 1)
+        assert day["waited"] is not None and [p["name"] for p in found["players"]] == ["acc A", "acc B"] and found["total"]["play"] == 2
+    scenario(world, body)
+    scenario(world, lambda t: look(t, online=0))  # what was counted outlives the service
+
+
+def test_the_figures_of_each_day(world):
+    path, store = world
+    season, noon = store.season("md")["id"], (rating.day(time.time()) + 0.5) * rating.DAY - rating.DAY_OFFSET
+    accounts = {}
+
+    def enter(player, name, version="1", **more):
+        if player not in accounts:
+            accounts[player] = store.register(player, "member " + player)[0]
+            store.set_account(accounts[player], status="active", **more)
+        return store.enter(accounts[player], season, name, version, [
+            {"digest": name, "name": name, "icon": 1, "chosen": False, "cards": {"main": [], "extra": []}, "kind": ("other", {}, 1)}])
+
+    def match(a, b, days, after, seconds, reason="lp", rated=True):
+        number = store.create_match(season, a, b, store.next_deck(a)["id"], store.next_deck(b)["id"], "x", "y", [], "engine", rated)
+        for game in (1, 2):
+            store.record_game(number, game, "a", "a", reason)
+        began = noon - days * rating.DAY + after
+        store.db.execute("UPDATE matches SET created=?, finished=? WHERE id=?", (began, began + seconds, number))
+        return number
+
+    one, newer, two, bot = enter("P", "one"), enter("P", "one", "2"), enter("Q", "two"), enter("W", "bot", sparring=1)
+    store.register("waits for approval", "somebody")
+    store.db.execute("UPDATE accounts SET created=?", (noon - 40 * rating.DAY,))
+    store.db.execute("UPDATE agents SET created=?", (noon - 3 * rating.DAY,))
+    match(one, two, 3, 0, 100), match(one, two, 3, 50, 300), match(newer, two, 3, 60, 30, "timeout")
+    match(newer, two, 2, rating.DAY / 2 - 1, 100)  # over midnight: it belongs to the day it began
+    match(one, bot, 0, 0, 60, rated=False)
+    store.annul(match(one, two, 0, 500, 10))
+    today = rating.day(noon)
+    store.count({(today - 1, "visit", "x"): 5, (today - 1, "visit", "y"): 1, (today - 1, "play", ""): 2, (today - 1, "online", two): 7,
+                 (today, "waits", one): 2, (today, "waited", one): 31, (today, "waits", bot): 1, (today, "waited", bot): 900})
+    store.count({(today - 1, "play", ""): 1})
+    found = usage.report(path / "data/ladder.sqlite3", 5, noon)
+    days = found["days"]
+    pick = lambda *names: [tuple(day[name] for name in names) for day in days]
+    assert pick("players", "agents", "new_versions") == [(0, 0, 0), (2, 2, 3), (2, 2, 0), (1, 1, 0), (1, 1, 0)]
+    assert pick("rated", "unrated", "void", "broken") == [({}, 0, 0, 0), ({"md": 3}, 0, 0, 1), ({"md": 1}, 0, 0, 0), ({}, 0, 0, 0), ({}, 1, 1, 0)]
+    assert pick("most", "seconds") == [(0, None), (3, 100), (1, 100), (0, None), (1, 60)]
+    assert pick("visit", "play", "waited") == [(None, None, None)] * 3 + [(2, 3, None), (0, 0, 16)]
+    assert found["active"] == {"players": [1, 2, 2], "agents": [1, 2, 2]}
+    assert found["total"] | {"play": 0} == {"players": 2, "agents": 2, "matches": 5} | dict.fromkeys(usage.COUNTED, 0)
+    assert [(p["name"], p["days"], p["matches"], p["agents"], p["versions"], p["waited"]) for p in found["players"]] == [
+        ("P", 3, 5, ["one"], 2, 16), ("Q", 3, 4, ["two"], 1, None)]
+    assert len(usage.report(path / "data/ladder.sqlite3", 3650, noon)["days"]) == 41
+    assert usage.visitor("k", 1, "192.0.2.7") != usage.visitor("k", 2, "192.0.2.7")

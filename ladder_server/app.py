@@ -1,6 +1,7 @@
 """HTTP service: the participants' API, matchmaking, the gateway's callbacks and the public pages."""
 
 import asyncio
+from collections import Counter
 import gzip
 import hashlib
 import hmac
@@ -19,7 +20,7 @@ import zipfile
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from PIL import Image
 
-from . import archive, decks, notify, pairing, rating, replays, sdk
+from . import archive, decks, notify, pairing, rating, replays, sdk, usage
 from .admin import Admin
 from .decks import Refused
 from .kinds import Kinds
@@ -71,6 +72,12 @@ async def refusals(request, handler):
 
 class RoomRefused(ClientError):
     """The gateway works, but does not open this room."""
+
+
+def person(request):
+    """Whether somebody's browser asks, going by its name: programs, the SDK among them, have others."""
+    name = request.headers.get("User-Agent", "")
+    return "Mozilla" in name and not re.search(r"headless|bot\b|spider|crawl", name, re.IGNORECASE)
 
 
 def whole(text):
@@ -155,6 +162,7 @@ class Ladder:
         self.departing = set()  # requests to leave that are still being carried out
         self.wishes = {}  # slot in the queue: "never" or "only", if it asked for no sparring partner or for nobody else
         self.tables = {}  # (season, ranking): (when, answer)
+        self.counts = Counter()  # what usage.py reads, until tally() writes it down
         self.admin = Admin(self, config["admin_key"])
         for name in ("replays", "art"):
             (self.data / name).mkdir(parents=True, exist_ok=True)
@@ -172,6 +180,22 @@ class Ladder:
         """Give the decks of the running seasons their types again, after the rules changed."""
         self.store.classify_again(self.kinds.of)
         (self.data / "kinds.sha256").write_text(self.kinds.fingerprint())
+
+    # what the administrator's figures count, see usage.py
+
+    def count(self, what, who="", n=1):
+        self.counts[rating.day(time.time()), what, str(who)] += n
+
+    def visit(self, request):
+        """Somebody looks at the ladder. An open page asks again and again: who leaves it open overnight is here on both days."""
+        address = request.headers.get("X-Real-IP")
+        if address and person(request):
+            self.count("visit", usage.visitor(self.config["pvp_key"], rating.day(time.time()), address))
+
+    async def tally(self):
+        if self.counts:
+            self.store.count(self.counts)
+            self.counts.clear()
 
     # gateway
 
@@ -303,6 +327,7 @@ class Ladder:
         entry = self.store.entry(int(body["entry"]))
         if not entry or entry["account"] != account["id"]:
             raise Refused("没有这个报名记录", "no such entry", "この参加登録はありません")
+        self.count("online", entry["id"])
         self.leaving.discard(slot)  # it is here
         match = self.store.match_of_slot(slot)
         deadline = time.monotonic() + WAIT
@@ -579,11 +604,12 @@ class Ladder:
         people = [self.waiting[slot] for slot in slots]
         chosen = [deck for _, deck, *_ in people]
         seeds = [[secrets.randbits(32) for _ in range(8)] for _ in range(GAMES)]
+        rated = not any(entry["sparring"] for entry, *_ in people)
         number = self.store.create_match(season["id"], people[0][0]["id"], people[1][0]["id"], chosen[0]["id"], chosen[1]["id"],
-                                         slots[0], slots[1], seeds, self.engine, rated=not any(entry["sparring"] for entry, *_ in people))
+                                         slots[0], slots[1], seeds, self.engine, rated=rated)
         if number is None:  # the season was closed meanwhile
             return False
-        self.places[number] = {}
+        self.places[number], waits = {}, [self.waited(slot, time.time()) for slot in slots]
         for slot, (entry, *_) in zip(slots, people):
             if self.wishes.get(slot) == "only":
                 self.keen[number] = entry["id"]
@@ -596,10 +622,13 @@ class Ladder:
                 self.requeue(number, None)
                 await self.void(self.store.match(number), "left")
             elif opened:
-                for slot, (other, *_) in zip(slots, reversed(people)):
+                for slot, (entry, *_), (other, *_), seconds in zip(slots, people, reversed(people), waits):
                     self.sparred.pop(slot, None)
                     if other["sparring"]:
                         self.sparred[slot] = 0
+                    if rated:
+                        self.count("waits", entry["id"])
+                        self.count("waited", entry["id"], round(seconds))
             return opened
         finally:
             self.leaving.difference_update(slots)
@@ -869,7 +898,10 @@ class Ladder:
             raise fail(web.HTTPNotFound, "没有这个天梯", "no such ladder", "このラダーはありません")
         return season
 
-    async def ladders(self, _request):
+    async def ladders(self, request):
+        self.visit(request)
+        if person(request):  # the page asks this once, when it is opened
+            self.count("open")
         out = []
         for ladder in sorted({e.ladder for e in self.environments.values()}):
             season = self.store.season(ladder)
@@ -887,6 +919,7 @@ class Ladder:
 
     def ranking(self, request, build):
         season = self.season_or_404(request)
+        self.visit(request)
         key = season["id"], build.__name__
         when, body = self.tables.get(key, (0, None))
         if time.monotonic() - when > FRESH or body is None:
@@ -956,6 +989,7 @@ class Ladder:
 
     async def match_list(self, request):
         season = self.season_or_404(request)
+        self.visit(request)
         number = lambda key: whole(request.query.get(key, ""))
         total, rows = self.store.matches(season["id"], number("agent"), number("deck"), number("before"),
                                          min(number("limit") or 20, 100))
@@ -973,6 +1007,7 @@ class Ladder:
         row = next(iter(self.entries("e.season=? AND e.id=?", season["id"], number)), None)
         if not row:
             return error(404, "没有这个 agent", "no such agent", "このエージェントはありません")
+        self.visit(request)
         own, opponents = self.store.breakdown(season["id"], number)
         people = self.people(opponents)
         since = self.idle_before(season)
@@ -1005,6 +1040,7 @@ class Ladder:
                          "このデュエルのリプレイは保管庫に移され、サーバーにはありません")
         if not game or not game["replay_sha256"] or not path.is_file():
             return error(404, "这一局没有录像", "this game has no replay", "このデュエルのリプレイはありません")
+        self.count("play" if request.headers.get("Origin") == PLAYER else "download" if person(request) else "fetch")
         return web.FileResponse(path, headers={
             "Content-Type": "application/octet-stream", "X-SHA256": game["replay_sha256"], "Access-Control-Allow-Origin": PLAYER,
             "Content-Disposition": f'attachment; filename="{match}-{number}.yrp"'})
@@ -1016,6 +1052,7 @@ class Ladder:
         and what waits for that is held here."""
         season = self.season_or_404(request)
         agent, kind = (whole(request.query.get(key, "")) for key in ("agent", "deck"))
+        self.count("archive")
         response = web.StreamResponse(headers={
             "Content-Type": "application/zip", "X-Accel-Buffering": "no",  # else nginx would first store it
             "Content-Disposition": f'attachment; filename="{season["ladder"]}-season{season["number"]}-replays.zip"'})
@@ -1106,17 +1143,19 @@ class Ladder:
         path = self.config["sdk"] if request.match_info["name"] == "sdk.zip" else None
         if not path or not Path(path).is_file():
             return error(404, "没有这个文件", "no such file", "このファイルはありません")
+        self.count("sdk")
         return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{request.match_info["name"]}"'})
 
     async def background(self, app):
         self.http = ClientSession(timeout=ClientTimeout(total=30))
         tasks = [asyncio.create_task(self.loop(step, seconds)) for step, seconds in
-                 ((self.pair, 1), (self.watch, 5), (self.seasons, 10), (self.pictures, 10), (self.accounts, 60))]
+                 ((self.pair, 1), (self.watch, 5), (self.seasons, 10), (self.pictures, 10), (self.accounts, 60), (self.tally, 60))]
         yield
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.http.close()
+        await self.tally()
 
     def app(self):
         app = web.Application(client_max_size=256 * 1024, middlewares=[refusals])

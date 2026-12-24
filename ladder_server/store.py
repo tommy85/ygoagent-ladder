@@ -50,6 +50,7 @@ CREATE INDEX IF NOT EXISTS matches_by_season ON matches(season, status, id);
 CREATE INDEX IF NOT EXISTS matches_playing ON matches(status) WHERE status = 'playing';
 CREATE INDEX IF NOT EXISTS matches_a ON matches(a, status);
 CREATE INDEX IF NOT EXISTS matches_b ON matches(b, status);
+CREATE INDEX IF NOT EXISTS matches_by_time ON matches(created);
 CREATE TABLE IF NOT EXISTS games(match INTEGER NOT NULL REFERENCES matches(id), number INTEGER NOT NULL,
   first TEXT NOT NULL CHECK(first IN ('a', 'b')), winner TEXT NOT NULL CHECK(winner IN ('a', 'b', 'draw')),
   reason TEXT NOT NULL, turns INTEGER, replay_sha256 TEXT, replay_bytes INTEGER, finished REAL NOT NULL,
@@ -61,6 +62,8 @@ CREATE TABLE IF NOT EXISTS scores(season INTEGER NOT NULL REFERENCES seasons(id)
   PRIMARY KEY(season, first, first_kind, second, second_kind)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS scores_by_second ON scores(season, second, second_kind, first, first_kind, wins, draws, games);
 CREATE TABLE IF NOT EXISTS archived(folder INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, removed REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS counts(day INTEGER NOT NULL, what TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL,
+  PRIMARY KEY(day, what, who)) WITHOUT ROWID;
 """  # scores: the finished matches added up, so that no page and no rating reads them all. It can always be made again
 #      from the games. wins and draws are those of the agent going first; score and weight have decayed up to that day.
 GAMES = 2
@@ -570,6 +573,12 @@ class Store:
 
     def archive(self, folder, sha256, now):
         self.db.execute("INSERT OR REPLACE INTO archived VALUES(?,?,?)", (folder, sha256, now))
+
+    def count(self, counts):
+        """{(day, what, who): how many more}, see usage.py."""
+        with self.transaction():
+            self.db.executemany("INSERT INTO counts VALUES(?,?,?,?) ON CONFLICT(day, what, who) DO UPDATE SET n=n+excluded.n",
+                                [(*key, n) for key, n in counts.items()])
 
     def unrated(self, season, entry=None):
         """{entry: games it finished that no rating counts}, for a season or for one entry of it."""
