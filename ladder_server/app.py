@@ -961,6 +961,12 @@ class Ladder:
                                          min(number("limit") or 20, 100))
         return web.json_response({"total": total, "matches": self.match_views(rows)})
 
+    async def one_match(self, request):  # of any season: a link to a replay outlives its season
+        row = self.store.finished(int(request.match_info["match"]))
+        if not row:
+            return error(404, "没有这一场比赛，或者它已作废", "there is no such match, or it is void", "このマッチはないか、無効になりました")
+        return web.json_response(self.match_views([row])[0])
+
     async def agent(self, request):
         season = self.season_or_404(request)
         number = int(request.match_info["entry"])
@@ -1131,6 +1137,7 @@ class Ladder:
             web.get("/api/ladders/{ladder}/decks", self.deck_table),
             web.get("/api/ladders/{ladder}/replays.zip", self.replay_archive),
             web.get(r"/api/ladders/{ladder}/agents/{entry:\d{1,18}}", self.agent),
+            web.get(r"/api/matches/{match:\d{1,18}}", self.one_match),
             web.get(r"/api/replays/{match:\d{1,18}}-{number:\d}.yrp", self.replay),
             web.get(r"/art/{code:\d{1,18}}.jpg", self.art),
             *self.admin.routes(),

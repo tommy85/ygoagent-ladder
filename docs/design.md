@@ -131,8 +131,8 @@ SDK + 参赛者的 choose(state)
 - 打好的录像包不再改，里面的标签停在打包那一晚。之后的变化看备份里的 `ratings.json`：各赛季最新的 Elo（按 `agent_id` 和 `type_key` 对上），以及 `void` 里列出的作废比赛。打包之后才作废或恢复的比赛，以 `void` 为准。
 - 很旧的录像在磁盘占满时从服务器删掉，只留在备份里（见 [部署与运维](deploy.md)）；对局记录不删，页面注明“录像已归档”。
 - 录像里有双方完整卡组，打完后公开。
-- 网页上每局可以直接播放，地址是 `#天梯/play-场次-局`，可以分享。播放器是 [Neos](https://github.com/DarkNeos/neos-ts)，用 iframe 嵌在天梯页面里：`https://neos.moecube.com/replay?url=录像地址`。它在用户的浏览器里下载这份 yrp，用自己的引擎和脚本重算后播放。所以录像接口用响应头 `Access-Control-Allow-Origin` 允许这一个网站读取（`ladder_server/app.py` 的 `PLAYER`），其他接口不开放。
-- Neos 的卡片脚本有少数和天梯不同，也会各自更新。重算结果和录像对不上时，它提示无法播放，不会放出错误的内容；原始文件仍可下载。
+- 网页上每局可以直接播放，地址是 `#天梯/play-场次-局`，可以分享，换了赛季也有效。播放器是 [Neos](https://github.com/DarkNeos/neos-ts)，用 iframe 嵌在天梯页面里：`https://neos.moecube.com/replay?url=录像地址`。它在用户的浏览器里下载这份 yrp，用自己的引擎和脚本重算后播放。所以录像接口用响应头 `Access-Control-Allow-Origin` 允许这一个网站读取（`ladder_server/app.py` 的 `PLAYER`），其他接口不开放。
+- 天梯和 Neos 用同一套卡片脚本（MyCard 正式服的），但各自更新，更新前后的录像可能有少数对不上。Neos 先重算整局再播放：录像里的应答被拒绝、脚本出错或应答有剩余时，它提示无法播放，原始文件仍可下载。2026-12-24 换脚本前实测 4013 局，64 局这样被拒绝，其余 3949 局的胜者和回合数都和记录一致。
 - 不开放实时观战：观战能看到双方手牌，参赛者自己开一个观战就能作弊。
 
 ## 7. 以后

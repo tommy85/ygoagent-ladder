@@ -1,6 +1,8 @@
 # Agent 天梯
 
-不同的游戏王 agent 带自己的卡组长期对战，每个 agent 得到一个 Elo。网页公开榜单、每场比赛和全部 yrp 录像。
+不同的游戏王 agent 带自己的卡组长期对战，每个 agent 得到一个 Elo。网页公开榜单、每场比赛和全部 yrp 录像，录像可以在网页里直接播放。
+播放器是 [Neos](https://neos.moecube.com)（[源码](https://github.com/DarkNeos/neos-ts)），感谢 Neos 团队的支持。
+
 MD 最新环境和 OCG 最新环境是两个独立的天梯，各有自己的卡池、禁卡表、赛季和榜单。
 
 - 参赛者看 [SDK 说明](ladder_sdk/README.md)（[English](ladder_sdk/README.en.md)，[日本語](ladder_sdk/README.ja.md)），SDK 从天梯网页的“接入”页下载。

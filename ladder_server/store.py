@@ -559,6 +559,11 @@ class Store:
             row["games"] = self.all("SELECT * FROM games WHERE match=? ORDER BY number", row["id"])
         return total, rows
 
+    def finished(self, match):
+        """A finished match of any season, or None."""
+        row = self.one("SELECT * FROM matches WHERE id=? AND status='done'", match)
+        return row and {**row, "games": self.all("SELECT * FROM games WHERE match=? ORDER BY number", match)}
+
     def archived(self):
         """The folders of replays that are no longer here: the backup has them (archive.py)."""
         return {row["folder"] for row in self.all("SELECT folder FROM archived")}

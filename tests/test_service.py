@@ -174,6 +174,7 @@ def test_a_match_from_pairing_to_the_page(world):
         again = await (await t.event(one["id"], 1, "b", GOOD)).json()  # a repeat changes nothing
         assert again["next_game"] == reply["next_game"]
         assert (await t.get("/api/ladders/md"))["matches"] == 0  # half a match is not public
+        await t.get(f"/api/matches/{one['id']}", 404)
         assert (await (await t.event(one["id"], 2, "a")).json())["series_finished"]
         table = await t.get("/api/ladders/md")
         assert table["matches"] == 1 and [x["games"] for x in table["agents"]] == [2, 2]
@@ -187,6 +188,7 @@ def test_a_match_from_pairing_to_the_page(world):
         assert [g["replay"] for g in games] == [True, True] and [g["winner"] for g in games] == ["a", "a"]
         download = await t.client.get(f"/api/replays/{one['id']}-2.yrp")
         assert await download.read() == GOOD and "attachment" in download.headers["Content-Disposition"]
+        assert await t.get(f"/api/matches/{one['id']}") == (await t.get("/api/ladders/md/matches"))["matches"][0]
         # the player, a page of another site, may read a replay, and nothing else here
         player = (await t.get("/api/ladders"))["player"]
         assert player.startswith("https://") and download.headers["Access-Control-Allow-Origin"] == player
@@ -877,6 +879,7 @@ def test_season_end(world):
         environment = next(e for e in t.ladder.environments.values() if e.ladder == "md")
         t.store.open_season(environment)
         assert t.store.season("md")["number"] == 2 and (await t.get("/api/ladders/md"))["matches"] == 0
+        assert (await t.get(f"/api/matches/{match}"))["id"] == match  # a link to its replay still works
     scenario(world, body)
 
 
