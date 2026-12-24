@@ -38,6 +38,7 @@ BATCH = 200  # matches packed at a time, when all replays are downloaded
 LABELS = 1000  # matches whose labels are one file of that download
 REASONS = {0: "surrender", 1: "lp", 2: "deckout", 3: "timeout"}
 ART = "https://images.ygoprodeck.com/images/cards_cropped/{}.jpg"
+PLAYER = "https://neos.moecube.com"  # plays a replay in the browser, which reads the file from here: /replay?url=...
 Z95 = 1.96
 PLACED = 30  # games before an agent gets a rank
 # An agent that has finished no rated match for so long holds no rank until it finishes one. A changed model comes as a
@@ -876,7 +877,7 @@ class Ladder:
                 environment = self.environments[season["environment"]]
                 out.append({"id": ladder, "list": environment.effective,
                             "season": season["number"], "status": season["status"]})
-        return web.json_response({"ladders": out, "sdk": sdk.NEWEST, "approval": not self.switch("AUTO_APPROVE"), "test": self.config.get("test", False), "host": self.config["public_host"], "port": self.config["tcp_port"]})
+        return web.json_response({"ladders": out, "sdk": sdk.NEWEST, "player": PLAYER, "approval": not self.switch("AUTO_APPROVE"), "test": self.config.get("test", False), "host": self.config["public_host"], "port": self.config["tcp_port"]})
 
     async def table(self, request):
         return self.ranking(request, self.build_table)
@@ -999,7 +1000,7 @@ class Ladder:
         if not game or not game["replay_sha256"] or not path.is_file():
             return error(404, "这一局没有录像", "this game has no replay", "このデュエルのリプレイはありません")
         return web.FileResponse(path, headers={
-            "Content-Type": "application/octet-stream", "X-SHA256": game["replay_sha256"],
+            "Content-Type": "application/octet-stream", "X-SHA256": game["replay_sha256"], "Access-Control-Allow-Origin": PLAYER,
             "Content-Disposition": f'attachment; filename="{match}-{number}.yrp"'})
 
     async def replay_archive(self, request):

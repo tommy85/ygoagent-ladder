@@ -14,5 +14,6 @@ The code in this repository is MIT licensed (see `LICENSE`), except as listed be
 its sources. They are game data, not covered by the MIT license.
 
 Not part of this repository: the rules engine, the card database, the Lua card scripts and card pictures.
-The deployment downloads them; their own licenses apply. Yu-Gi-Oh! is a trademark of its owners. This project is
+The deployment downloads them; their own licenses apply. Replays are played by [Neos](https://github.com/DarkNeos/neos-ts)
+(GPL-3.0), which the page shows in a frame from its own site. Yu-Gi-Oh! is a trademark of its owners. This project is
 not affiliated with or endorsed by them.

@@ -187,6 +187,12 @@ def test_a_match_from_pairing_to_the_page(world):
         assert [g["replay"] for g in games] == [True, True] and [g["winner"] for g in games] == ["a", "a"]
         download = await t.client.get(f"/api/replays/{one['id']}-2.yrp")
         assert await download.read() == GOOD and "attachment" in download.headers["Content-Disposition"]
+        # the player, a page of another site, may read a replay, and nothing else here
+        player = (await t.get("/api/ladders"))["player"]
+        assert player.startswith("https://") and download.headers["Access-Control-Allow-Origin"] == player
+        for path in ("/api/ladders/md", "/api/ladders/md/replays.zip", "/api/admin/overview"):
+            other = await t.client.get(path, headers={"Origin": player})
+            assert "Access-Control-Allow-Origin" not in other.headers, path
         archive = await t.client.get("/api/ladders/md/replays.zip")
         assert (await archive.read())[:2] == b"PK"
         page = await t.get(f"/api/ladders/md/agents/{winner['id']}")
