@@ -325,6 +325,37 @@ def test_a_broken_connection_is_taken_up_again_and_said_so(monkeypatch):
     assert "leave the program running" in said[1] and "connected again" in said[3] and "connected again" not in said[2]
 
 
+@pytest.mark.parametrize("answer, told", [
+    (lambda names: 2, "must return a deck index"), (lambda names: "a", "must return a deck index"), (lambda names: True, "must return a deck index"),
+    (lambda names: 1 // 0, "pick_deck failed"), (lambda names: sys.exit(3), "asked to exit (3)"), (lambda names: Whole(), None)])
+def test_a_deck_that_cannot_be_offered_ends_the_program_with_a_reason(monkeypatch, answer, told):
+    said, waited = [], []
+    monkeypatch.setattr(command, "log", said.append)
+    monkeypatch.setattr("ladder_sdk.text.LANGUAGE", "en")
+    picker = command.Picker(SimpleNamespace(pick_deck=answer), [{"name": "a", "digest": "A"}, {"name": "b", "digest": "B"}])
+    seats = command.Seats(["s"])
+
+    def wait(entry, slot, wanted, *_):
+        waited.append(wanted)
+        return {"match": None, "season": "closed"}
+
+    thread = threading.Thread(target=command.run_slot, args=(SimpleNamespace(wait=wait), SimpleNamespace(name="x"), 1, picker, None, None, "s", seats))
+    thread.start()
+    thread.join(10)
+    assert seats.over.is_set() and seats.stop.is_set() == bool(told)  # the other slots leave too
+    if told:
+        assert len(said) == 1 and told in said[0] and waited == []
+    else:
+        assert waited == ["B"] and said == ["the season is over"]
+
+
+class Whole:
+    """A whole number that is no int, as NumPy has them."""
+
+    def __index__(self):
+        return 1
+
+
 def test_the_room_tells_once_that_it_was_entered(monkeypatch):
     told, frames = [], [1, 2, 3]
 

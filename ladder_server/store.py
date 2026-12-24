@@ -392,13 +392,13 @@ class Store:
         with self.transaction():
             self._refit(season, time.time())
 
-    def annul(self, match):
+    def annul(self, match, reason="admin"):
         """Void a finished match: its games no longer count, and the season is rated without them. Its replays are kept."""
         with self.transaction():
             row = self.match(match)
             if not row or row["status"] != "done":
                 raise Refused("没有这场打完的比赛", "no such finished match", "終了したマッチの中にありません")
-            self._recount(row, -1)
+            self._recount(row, -1, reason)
 
     def restore(self, match):
         """Take back annul."""
@@ -408,10 +408,10 @@ class Store:
                 raise Refused("这场比赛不能恢复", "this match cannot be restored", "このマッチは元に戻せません")
             self._recount(row, 1)
 
-    def _recount(self, row, sign):
+    def _recount(self, row, sign, reason=None):
         if self.one("SELECT status FROM seasons WHERE id=?", row["season"])["status"] == "closed":
             raise Refused("这个赛季已经结束，成绩不能再改", "this season is over, its results are final", "このシーズンは終了しており、成績は変更できません")
-        self.db.execute("UPDATE matches SET status=?, void_reason=? WHERE id=?", ("done", None, row["id"]) if sign > 0 else ("void", "admin", row["id"]))
+        self.db.execute("UPDATE matches SET status=?, void_reason=? WHERE id=?", ("done" if sign > 0 else "void", reason, row["id"]))
         if not row["rated"]:
             return
         for side in "ab":

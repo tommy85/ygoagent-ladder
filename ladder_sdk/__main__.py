@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import importlib
 import json
+import operator
 import os
 from pathlib import Path
 import random
@@ -70,7 +71,11 @@ class Picker:
         with self.lock:
             index = self.pick([d["name"] for d in self.decks]) if self.pick else self.turn % len(self.decks)
             self.turn += 1
-        if type(index) is not int or not 0 <= index < len(self.decks):
+        try:
+            index = None if isinstance(index, bool) else operator.index(index)  # any whole number, as NumPy's
+        except TypeError:
+            index = None
+        if index is None or not 0 <= index < len(self.decks):
             raise SystemExit(say("pick_deck(names) 要返回卡组的序号", "pick_deck(names) must return a deck index", "pick_deck(names) はデッキの番号を返してください"))
         return self.decks[index]["digest"]
 
@@ -200,6 +205,14 @@ def run_slot(lobby, args, entry, picker, module, cards, slot, seats):
         play_slot(lobby, args, entry, picker, module, cards, slot, seats)
     except Left:
         pass
+    except SystemExit as problem:  # from Picker, or the agent called sys.exit(): in a thread Python would drop it without a word
+        log(problem.code if isinstance(problem.code, str) else
+            say(f"agent 自己结束了程序（{problem.code}），停止参赛。", f"the agent asked to exit ({problem.code}); leaving.", f"エージェントが終了を要求しました（{problem.code}）。終了します。"))
+        seats.stop.set()
+    except Exception:  # only pick_deck gets here: play_slot answers for the rest of the agent
+        traceback.print_exc()
+        log(say("agent 的 pick_deck 出错，停止参赛。", "the agent's pick_deck failed; leaving.", "エージェントの pick_deck でエラーが発生したため終了します。"))
+        seats.stop.set()
     finally:
         seats.out(slot, ended=True)
 

@@ -99,7 +99,7 @@ class Admin:
                    "(SELECT COUNT(*) FROM games g WHERE g.match=m.id) AS games FROM matches m JOIN seasons s ON s.id=m.season "
                    "JOIN entries ea ON ea.id=m.a JOIN entries eb ON eb.id=m.b JOIN agents ga ON ga.id=ea.agent "
                    "JOIN agents gb ON gb.id=eb.agent WHERE m.status=? ORDER BY m.id DESC LIMIT ?")
-        void = matches.replace("ORDER BY", "ORDER BY m.void_reason IS 'admin' DESC,")  # those that can be restored first
+        void = matches.replace("ORDER BY", "ORDER BY 8 DESC,")  # by the games they have: those that can be restored first
         accounts = self.store.all("SELECT id, name, contact, origin, internal, sparring, status, created FROM accounts ORDER BY status!='pending', created")
         shared = {}
         for account in accounts:

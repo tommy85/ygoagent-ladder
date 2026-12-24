@@ -698,6 +698,22 @@ def test_callbacks_must_be_signed_and_replays_must_hold_the_registered_decks(wor
         assert reply["series_finished"] and t.store.match(match)["void_reason"] == "deck"
         assert (await t.get("/api/ladders/md"))["matches"] == 0
         await t.get(f"/api/replays/{match}-1.yrp", 404)
+        # the gateway may send a replay late, when the match is over and rated: its games are taken back
+        kept, late = [await finish(t, (a, b), "aa") for _ in range(2)]
+        rated = lambda: t.store.one("SELECT games, elo FROM entries WHERE id=?", a["entry"])
+        before = rated()
+        for _ in range(2):  # sent twice, as the gateway does when it gets no answer
+            assert (await t.event(late, 2, "a", replay_of(MAIN, MAIN[1:] + [16]))).status == 200
+        assert (t.store.match(late)["status"], t.store.match(late)["void_reason"]) == ("void", "deck")
+        assert before["games"] == 4 and rated()["games"] == 2 and abs(rated()["elo"] - rating.CENTER) < abs(before["elo"] - rating.CENTER)
+        await t.post("/api/admin/login", {"key": "admin-key"})
+        await t.post("/api/admin/act", {"action": "restore", "id": late})  # the administrator may see it otherwise
+        assert rated()["games"] == 4 and t.store.match(late)["void_reason"] is None
+        t.store.close_season("md")
+        await t.ladder.seasons()
+        assert t.store.season("md")["status"] == "closed"
+        assert (await t.event(kept, 2, "a", replay_of(MAIN, MAIN[1:] + [16]))).status == 200  # a closed season stays as it is
+        assert t.store.match(kept)["status"] == "done"
     scenario(world, body)
 
 
@@ -1106,6 +1122,12 @@ def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_boar
         t.store.count_again()  # as at the start of the service: read again from the matches
         seen = await board()
         assert [x["name"] for x in seen["agents"]] == ["A", "C"] and seen["idle"]["count"] == 1 and [x["name"] for x in seen["idle"]["agents"]] == ["B"]
+        await act(action="off-board", entry=c["entry"])
+        await t.agent("D")  # has played nothing
+        seen = await board()
+        assert [x["name"] for x in seen["agents"] if x["games"]] == ["A"]
+        assert sorted((x["id"], x["name"]) for x in seen["met"]) == sorted((x["entry"], x["name"]) for x in (a, b, c))  # their matches can still be picked out
+        await act(action="on-board", entry=c["entry"])
         page = await t.get(f"/api/ladders/md/agents/{b['entry']}")
         assert page["idle"] == service.IDLE // 86400 and page["rank"] is None and not page["off"] and page["games"] == 6
         assert not (await t.get(f"/api/ladders/md/agents/{a['entry']}"))["idle"]  # a played c since
@@ -1131,7 +1153,7 @@ def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_boar
     # a database from before this rule learns from its matches when each agent played last, in a season that is over too
     path, store = world
     before = store.all("SELECT id, last, off FROM entries ORDER BY id")
-    assert all(row["last"] for row in before)
+    assert [bool(row["last"]) for row in before] == [True, True, True, False]  # D has played nothing
     for column in ("last", "off"):
         store.db.execute(f"ALTER TABLE entries DROP COLUMN {column}")
     assert Store(path / "data/ladder.sqlite3").all("SELECT id, last, off FROM entries ORDER BY id") == [row | {"off": None} for row in before]

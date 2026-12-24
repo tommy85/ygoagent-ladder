@@ -648,7 +648,11 @@ class Ladder:
         replay = self.read_replay(match, event)
         if replay is False:
             LOG.error("match %s game %s: the replay does not hold the registered decks", match["id"], number)
-            self.store.void(match["id"], "deck")
+            if not self.store.void(match["id"], "deck"):  # the replay came after the match was over: take the games back
+                try:
+                    self.store.annul(match["id"], "deck")
+                except Refused as problem:  # its season is closed
+                    LOG.error("match %s stays as it is: %s", match["id"], problem)
             return web.json_response(over)
         reason = REASONS.get(event["reason"], "effect" if event["reason"] >= 16 else "other")
         if self.store.record_game(match["id"], number, plan["required_first_player"], event["winner"], reason, event.get("turns")):
@@ -913,6 +917,9 @@ class Ladder:
             agents.append({**self.agent_view(row), **{side: [sum(result[side][i] for result in played.values()) for i in range(3)] for side in ("first", "second")},
                            "placed": row["games"] >= PLACED, "online": row["id"] in waiting | busy, "unrated": unrated.get(row["id"], 0),
                            "form": self.store.form(row["id"]), "decks": [deck["id"] for deck in used]})
+        # whose matches the match list has, for its filter: also those that are not on the board now
+        met = [{key: row[key] for key in ("id", "name", "version")} for row in
+               self.entries("e.season=? ORDER BY e.games=0, e.games<?, e.elo DESC", season["id"], PLACED) if row["games"] or row["id"] in unrated]
         icons = self.icons({number for agent in agents for number in agent["decks"]})
         for agent in agents:
             agent["decks"] = [icons[number] for number in agent["decks"]]
@@ -920,7 +927,7 @@ class Ladder:
             "list": environment.effective, "season": season["number"], "status": season["status"],
             "ends": season["ends"], "engine": self.engine, "matches": total, "playing": len(playing), "first_edge": round(season["first_edge"], 1),
             "decay": season["decay"], "agents": agents, "idle": {"days": IDLE // 86400, "count": idle, "agents": [self.agent_view(row) for row in resting]}, "limits": {"key": pairing.PER_KEY, "agent": pairing.PER_AGENT},
-            "latest": self.match_views(latest)[0] if latest else None,
+            "latest": self.match_views(latest)[0] if latest else None, "met": met,
             "decks": [[kind["kind"], kind["name"]] for kind in kinds.values()]}
 
     def build_deck_table(self, season):
