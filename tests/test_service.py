@@ -576,16 +576,17 @@ def test_the_scores_are_the_games_added_up(world, monkeypatch):
         listed = [[m["id"] for m in (await t.get(page))["matches"]] for page in pages]
         involved = [m["id"] for m in t.store.all("SELECT id FROM matches WHERE ? IN (a, b) ORDER BY id DESC", people[0]["entry"])]
         assert listed == [[6, 5, 4, 3, 2, 1], involved, [number for number in involved if number < 4], [6, 5]]
-        for opened in (service.Ladder, lambda config: Store(config["data"] / "ladder.sqlite3")):  # by the service, and by the version that begins to tell choices apart
-            t.store.db.execute("UPDATE tallies SET wins=0")
-            t.store.db.execute("DELETE FROM tallies WHERE first=1")
-            if opened is not service.Ladder:
-                t.store.db.execute("CREATE TABLE scores(season)")  # as an older version leaves it
-            opened(t.ladder.config)
+        older = lambda: t.store.one("SELECT 1 FROM sqlite_master WHERE name='scores'")
+        t.store.db.execute("CREATE TABLE scores(season)")  # what an older version calls them
+        for change, opens in (("DELETE FROM tallies", lambda: Store(world[0] / "data/ladder.sqlite3")),  # any command, right after the update
+                              ("UPDATE tallies SET wins=0", lambda: service.Ladder(t.ladder.config))):  # the service, after an older version ran in between
+            assert older()  # only the service takes them away: an older one may still be running before that
+            t.store.db.execute(change)
+            opens()
             t.store.refit(t.store.season("md")["id"])
             after = picture()
             assert after.keys() == before.keys() and all(after[key] == pytest.approx(before[key]) for key in before) and elo() == pytest.approx(ratings)
-            assert not t.store.one("SELECT 1 FROM sqlite_master WHERE name='scores'")
+        assert not older()
         rules = {"themes": [{"id": "all", "name": {"zh": "全", "en": "All", "ja": "全"}, "cards": [1], "need": 1}]}
         await t.post("/api/admin/login", {"key": "admin-key"})
         await t.post("/api/admin/act", {"action": "themes", "text": json.dumps(rules)})
@@ -1484,14 +1485,20 @@ def test_decks_are_checked_for_anybody(world):
         assert answer["decks"][0]["kind"]["en"] == "One" and set(answer["decks"][1]["problems"][0]) == {"zh", "en", "ja"} and answer["environment"] == "md-1"
         await t.post("/api/check", {"ladder": "md", "decks": []}, status=400)
         await t.post("/api/check", {"ladder": "none", "decks": [{"name": "good", "ydk": YDK}]}, status=400)
-        turns = await t.post("/api/check", {"ladder": "md", "decks": [{"name": "d", "ydk": line + YDK} for line in ("", "#turn:first\n", "#turn:second\n")]})
-        assert [d["turn"] for d in turns["decks"]] == ["first", "first", "second"]
-        assert "first or second" in (await t.post("/api/check", {"ladder": "md", "decks": [{"name": "d", "ydk": "#turn:third\n" + YDK}]}, status=400))["error"]["en"]
-        agent = await t.agent("A")
-        t.store.db.execute("DELETE FROM decks WHERE turn != 'first'")
-        await t.post("/api/wait", {"entry": agent["entry"], "slot": "s", "turn": "third"}, agent["key"], status=400)
-        t.store.db.execute("DELETE FROM decks")
+        turns = await t.post("/api/check", {"ladder": "md", "decks": [{"name": "d", "ydk": line + YDK} for line in ("", "#turn:first\n", "#turn:second\n", "#turn:2nd\n")]})
+        assert [(d["turn"], d["ok"]) for d in turns["decks"]] == [("first", True), ("first", True), ("second", True), ("2nd", False)]
+        assert "#turn" in turns["decks"][3]["problems"][0]["zh"]
         assert not t.store.all("SELECT * FROM decks")
+    scenario(world, body)
+
+
+def test_a_choice_that_is_none_is_refused(world):
+    async def body(t):
+        a = await t.agent("A")
+        decks = [{"name": "good", "ydk": YDK}, {"name": "wrong", "ydk": "#turn:2nd\n" + YDK}]
+        refusal = await t.post("/api/enter", {"ladder": "md", "agent": "A", "version": "1", "decks": decks}, a["key"], status=400)
+        assert "wrong: #turn" in refusal["error"]["zh"]  # it names the deck
+        await t.post("/api/wait", {"entry": a["entry"], "slot": "s", "turn": "2nd"}, a["key"], status=400)
     scenario(world, body)
 
 

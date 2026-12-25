@@ -211,43 +211,44 @@ class MultiSelect:
         return total + sum(remaining[:slots]) >= self.min
 
     # -- offered actions ---------------------------------------------------
-    def options(self) -> list[str | None]:
-        """Legal actions of the current sub-step; ``None`` is the finish action."""
+    def offered(self) -> list[int | None]:
+        """The cards of the current sub-step by index; ``None`` is the finish action."""
         if self.done:
             return []
         if self.mode == 0:
-            opts: list[str | None] = [
-                spec for spec in self.specs
+            cards: list[int | None] = [
+                self.spec2idx[spec] for spec in self.specs
                 if spec in self.spec2idx
                 and self._mode0_viable(self.spec2idx[spec])
             ]
-            if self._selected_weight() >= self.min:
-                opts.append(None)
-            return opts
-        opts: list[str | None] = [self.specs[i] for i in self.sums.following(self.r_idxs)]
-        if not self.r_idxs and self.sums.complete([]):
+            finish = self._selected_weight() >= self.min
+        else:
+            cards = [*self.sums.following(self.r_idxs)]
             # the must-select cards already reach the target on their own, so
             # "select nothing more" is a legal answer; after a pick that is
             # enough the selection is over, see _step_mode1
-            opts.append(None)
-        return opts
+            finish = not self.r_idxs and self.sums.complete([])
+        return cards + [None] * finish
+
+    def options(self) -> list[str | None]:
+        """The same by spec. Cards under two monsters may share one."""
+        return [None if card is None else self.specs[card] for card in self.offered()]
 
     # -- transitions -------------------------------------------------------
     def step(self, option: int) -> None:
-        opts = self.options()
-        if not 0 <= option < len(opts):
-            raise DecomposeError(f"option {option} out of range ({len(opts)} offered)")
-        spec = opts[option]
+        offered = self.offered()
+        if not 0 <= option < len(offered):
+            raise DecomposeError(f"option {option} out of range ({len(offered)} offered)")
         if self.mode == 0:
-            self._step_mode0(spec)
-        else:  # by the index: cards under two monsters may have the same spec
-            self._step_mode1(None if spec is None else self.sums.following(self.r_idxs)[option])
+            self._step_mode0(offered[option])
+        else:
+            self._step_mode1(offered[option])
 
-    def _step_mode0(self, spec: str | None) -> None:
-        if spec is not None:
-            self.r_idxs.append(self.spec2idx[spec])
+    def _step_mode0(self, card: int | None) -> None:
+        if card is not None:
+            self.r_idxs.append(card)
         # handle_multi_select() forces the finish once max cards are picked.
-        finish = spec is None or len(self.r_idxs) >= self.max
+        finish = card is None or len(self.r_idxs) >= self.max
         if finish:
             if self._selected_weight() < self.min:
                 raise DecomposeError(
@@ -257,12 +258,11 @@ class MultiSelect:
             self.response = encode_selection(self.r_idxs)
         else:
             self.idx = len(self.r_idxs)
-            if spec is not None:
-                del self.spec2idx[spec]
+            del self.spec2idx[self.specs[card]]
 
-    def _step_mode1(self, index: int | None) -> None:
-        if index is not None:
-            self.r_idxs.append(index)
+    def _step_mode1(self, card: int | None) -> None:
+        if card is not None:
+            self.r_idxs.append(card)
             if not self.sums.complete(self.r_idxs):
                 self.idx += 1
                 return
@@ -288,24 +288,15 @@ def decompose_selection(
     for _ in range(len(target) + 2):
         if ms.done:
             break
-        opts = ms.options()
+        offered = ms.offered()
         want = target[len(ms.r_idxs)] if len(ms.r_idxs) < len(target) else None
-        choice = None
-        for i, spec in enumerate(opts):
-            if want is None:
-                if spec is None:
-                    choice = i
-                    break
-            elif spec is not None and ms.spec2idx.get(spec) == want:
-                choice = i
-                break
-        if choice is None:
+        if want not in offered:
             raise DecomposeError(
                 f"no option leads to card {want!r} after {ms.r_idxs} "
-                f"(offered {opts})"
+                f"(offered {offered})"
             )
-        picks.append(choice)
-        ms.step(choice)
+        picks.append(offered.index(want))
+        ms.step(picks[-1])
     if not ms.done:
         raise DecomposeError(f"selection {target} never completed")
     got = decode_selection(ms.response or b"", ms.must if ms.mode != 0 else 0)

@@ -294,8 +294,11 @@ class Ladder:
         chosen = item.get("icon")  # the participant's own picture for this deck; a deck without one is shown with its type's
         if not found and chosen and chosen not in deck["main"] + deck["extra"]:
             found = [("图标要用卡组里的卡", "the icon must be a card of the deck", "アイコンはデッキのカードから選んでください")]
+        turn = decks.turn_of(str(item["ydk"]))
+        if turn not in decks.TURNS:
+            found = [*found, decks.TURN_ONLY]
         icon = chosen or (0 if found else decks.representative(deck, self.cards))  # its own card also for a deck without a type
-        return {"digest": decks.digest(deck), "name": title, "icon": icon, "chosen": bool(chosen), "turn": decks.turn_of(str(item["ydk"])),
+        return {"digest": decks.digest(deck), "name": title, "icon": icon, "chosen": bool(chosen), "turn": turn,
                 "cards": deck, "kind": kind}, found
 
     async def check_decks(self, request):
@@ -363,7 +366,9 @@ class Ladder:
             if problems:
                 raise self.illegal([tuple(f"{deck['name']}: {text}" for text in problem) for problem in problems])
             if body.get("turn"):  # since SDK 1.8: the agent's pick_turn, over what the deck's file says
-                deck["turn"] = decks.turn(body["turn"])
+                if body["turn"] not in decks.TURNS:
+                    raise Refused(*decks.TURN_ONLY)
+                deck["turn"] = body["turn"]
             future = asyncio.get_running_loop().create_future()
             since = self.queued[slot][1] if slot in self.queue_now() else time.time()
             self.waiting[slot] = (entry, deck, slot, future)

@@ -67,8 +67,8 @@ def second(deck):
 
 
 class Picker:
-    """What to offer for the next match: the deck of the agent's pick_deck, else each in turn, and what its pick_turn
-    says about going first with it, else None: what the deck's file says."""
+    """What to offer for the next match: the deck of the agent's pick_deck, else each in turn, and whether to go first
+    or second with it: what the agent's pick_turn says, else the deck's file."""
 
     def __init__(self, module, decks):
         self.module, self.decks, self.count, self.lock = module, decks, 0, threading.Lock()
@@ -92,11 +92,12 @@ class Picker:
                 index = None
             if index is None or not 0 <= index < len(self.decks):
                 raise SystemExit(say("pick_deck(names) 要返回卡组的序号", "pick_deck(names) must return a deck index", "pick_deck(names) はデッキの番号を返してください"))
-            turn = self.ask("pick_turn", self.decks[index]["name"], None)
+            deck = self.decks[index]
+            turn = self.ask("pick_turn", deck["name"], None)
         if turn not in ("first", "second", None):
             raise SystemExit(say('pick_turn(name) 要返回 "first"（先攻）、"second"（后攻）或 None', 'pick_turn(name) must return "first", "second" or None',
                                  'pick_turn(name) は "first"（先攻）、"second"（後攻）、None のどれかを返してください'))
-        return self.decks[index]["digest"], turn
+        return deck["digest"], turn or deck.get("turn")  # of a server before 1.8 the decks come back without it
 
 
 AGAIN = (1, 2, 3, 5, 5, 10, 10, 15, 30)  # seconds before each further try to get back into a match: soon at first, as a new connection often gets through where the old one is stuck

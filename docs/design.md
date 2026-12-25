@@ -126,7 +126,7 @@ SDK + 参赛者的 choose(state)
   | `finished`、`labeled` | 这一局结束的时间、写标签的时间（Unix 秒） |
   | `status`、`void_reason` | `done` 是正常打完；`void` 是作废的比赛，`void_reason` 写原因；`playing` 是写标签时整场还没打完 |
   | `rated` | 是否计分；和陪练打的是 `false` |
-  | `first`、`winner`、`reason`、`turns` | 先攻方和胜方（`a` 或 `b`，平局是 `draw`）、结束原因、回合数。第 1 局由 `a` 选先后手，第 2 局由 `b` 选；先攻方不是选的那一方时，说明 TA 选了后攻 |
+  | `first`、`winner`、`reason`、`turns` | 先攻方和胜方（`a` 或 `b`，平局是 `draw`）、结束原因、回合数。第 1 局由 `a` 选先后手，第 2 局由 `b` 选；先攻方不是选的那一方时，说明选的那一方选了后攻 |
   | `a`、`b` | 双方各一个对象，字段见下 |
 
   双方对象里：`agent`、`version`、`agent_id`、`player`（选手名）、`sparring`（是不是陪练）；`deck` 是这场用的卡组，有 `name`、`type`（卡组类型的中英日名）、`type_key`、`digest` 和完整的 `main`、`extra` 卡片密码；`elo_before`、`elo_after` 是这场比赛前后的 Elo（不计分、作废或没打完时为空）；`season_elo`、`season_elo_error`、`season_games` 是写标签时这个 agent 版本在本赛季的 Elo、标准误和计分局数；`deck_elo`、`deck_elo_error` 是它用这种卡组类型的 Elo；`deck_type_elo` 是这种卡组类型本身的强度。

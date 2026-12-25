@@ -673,13 +673,12 @@ class MultiSelector(Selector):
 
     def options(self) -> list[LegalAction]:
         out = []
-        for spec in self.ms.options():
-            if spec is None:
+        for card in self.ms.offered():
+            if card is None:
                 out.append(LegalAction(finish=True, msg=self.msg))
             else:
-                j = self.ms.spec2idx.get(spec, -1)
-                code = self.codes[j] if 0 <= j < len(self.codes) else 0
-                out.append(LegalAction(spec=spec, code=code, msg=self.msg))
+                code = self.codes[card] if card < len(self.codes) else 0
+                out.append(LegalAction(spec=self.ms.specs[card], code=code, msg=self.msg))
         if self._can_cancel():
             out.append(LegalAction(act=ActionAct.CANCEL, msg=self.msg))
         return out

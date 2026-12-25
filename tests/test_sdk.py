@@ -392,10 +392,13 @@ def test_the_agent_chooses_the_turn_with_each_deck(monkeypatch):
     module = SimpleNamespace(pick_turn=lambda name: asked.append(name) or {"a": "second", "b": None}[name])
     picker = command.Picker(module, [{"name": "a", "digest": "A"}, {"name": "b", "digest": "B"}])
     assert [picker() for _ in range(3)] == [("A", "second"), ("B", None), ("A", "second")] and asked == ["a", "b", "a"]
+    picker = command.Picker(module, [{"name": "a", "digest": "A", "turn": "first"}, {"name": "b", "digest": "B", "turn": "second"}])
+    assert [picker() for _ in range(2)] == [("A", "second"), ("B", "second")]  # without a word from the agent the deck's file counts
+    picker = command.Picker(module, [{"name": "a", "digest": "A"}, {"name": "b", "digest": "B"}])  # a server before 1.8
     monkeypatch.setattr(lobby.Lobby, "patiently", lambda self, path, body: sent.append(body))
     for deck, turn in (picker(), picker()):
         lobby.Lobby("https://ladder", "key").wait(1, "s", deck, turn=turn)
-    assert "turn" not in sent[0] and sent[1]["turn"] == "second"  # without a word from the agent the deck's file counts
+    assert sent[0]["turn"] == "second" and "turn" not in sent[1]
 
 
 class Whole:
@@ -499,8 +502,9 @@ def test_check_tells_about_the_decks(monkeypatch, tmp_path, capsys):
 
 
 def sum_prompt(values, target, must=(), mode=0, low=1, high=99):
-    """MSG_SELECT_SUM as the engine sends it; a card may have two values. Returns its selector."""
-    card = lambda number, row: struct.pack("<IBBBI", number, 0, duel.C.LOCATION_HAND, number, sum(value << 16 * i for i, value in enumerate(row)))
+    """MSG_SELECT_SUM as the engine sends it; a card may have two values, and two cards may share a place, as those under
+    two monsters do. Returns its selector."""
+    card = lambda number, row: struct.pack("<IBBBI", number, 0, duel.C.LOCATION_HAND, number // 2, sum(value << 16 * i for i, value in enumerate(row)))
     body = struct.pack("<BBIBBB", mode, 0, target, low, high, len(must)) + b"".join(card(100 + i, row) for i, row in enumerate(must))
     body += bytes([len(values)]) + b"".join(card(i, row) for i, row in enumerate(values))
     return actions.parse_select(duel.C.MSG_SELECT_SUM, body, actions.SelectContext()).selector

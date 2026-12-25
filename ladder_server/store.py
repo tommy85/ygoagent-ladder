@@ -128,8 +128,7 @@ class Store:
                     if column == "chosen":  # until now a type took the icon of the deck that came last: another one was named, or
                         # was picked from an earlier deck by a rule that is gone, and that deck gets its type's when it is entered again
                         self.db.execute("UPDATE decks SET chosen = icon != (SELECT icon FROM kinds WHERE id=decks.kind)")
-            if self.one("SELECT 1 FROM sqlite_master WHERE name='scores'"):  # the tallies before anybody could choose; an older version makes it anew
-                self.db.execute("DROP TABLE scores")
+            if not self.one("SELECT 1 FROM tallies"):  # new with this version, or nobody has played yet
                 self._count_again()
             for side in "ab":  # the matches no rating counts are in no score: these find them, and count them, without a walk
                 self.db.execute(f"CREATE INDEX IF NOT EXISTS matches_unrated_{side} ON matches(season, {side}) WHERE status='done' AND rated=0")
@@ -461,6 +460,7 @@ class Store:
     def count_again(self):
         """At every start of the service, as an older version may have run in between."""
         with self.transaction():
+            self.db.execute("DROP TABLE IF EXISTS scores")  # what an older version has for tallies, and makes anew when it starts
             self._count_again()
 
     def _count_again(self):

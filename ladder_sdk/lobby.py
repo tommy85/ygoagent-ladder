@@ -77,7 +77,7 @@ class Lobby:
         sparring: "auto" to meet participants, and the ladder's sparring partner when there is none; "never" for
         participants only; "only" for the partner only.
         back: the match that broke off here, to get it again if it still runs and no other one.
-        turn: "first" or "second", for the game in which this side decides who goes first; None for what the deck's file says."""
+        turn: "first" or "second", for the game in which this side decides who goes first; None for what the deck was entered with."""
         return self.patiently("/api/wait", {"entry": entry, "slot": slot, "deck": deck, "done": done, "sparring": sparring,
                                             **({"back": back} if back else {}), **({"turn": turn} if turn else {})})
 
