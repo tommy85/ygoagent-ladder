@@ -24,7 +24,7 @@ from . import archive, decks, notify, pairing, rating, replays, sdk, usage
 from .admin import Admin
 from .decks import Refused
 from .kinds import Kinds
-from .store import GAMES, Store
+from .store import CHOOSERS, GAMES, Store
 
 LOG = logging.getLogger("ladder")
 WAIT = 25  # seconds a waiting agent's request is held
@@ -278,7 +278,7 @@ class Ladder:
         entry = self.store.enter(account["id"], season["id"], name, version, registered, used)
         return web.json_response({"entry": entry, "season": season["number"], "environment": environment.id, "update": sdk.NEWEST if sdk.older(used, sdk.NEWEST) else None,
                                   "limits": {"key": pairing.PER_KEY, "agent": pairing.PER_AGENT},
-                                  "decks": [{"name": d["name"], "digest": d["digest"]} for d in registered]})
+                                  "decks": [{"name": d["name"], "digest": d["digest"], "turn": d["turn"]} for d in registered]})
 
     @staticmethod
     def count_decks(body):
@@ -295,7 +295,8 @@ class Ladder:
         if not found and chosen and chosen not in deck["main"] + deck["extra"]:
             found = [("图标要用卡组里的卡", "the icon must be a card of the deck", "アイコンはデッキのカードから選んでください")]
         icon = chosen or (0 if found else decks.representative(deck, self.cards))  # its own card also for a deck without a type
-        return {"digest": decks.digest(deck), "name": title, "icon": icon, "chosen": bool(chosen), "cards": deck, "kind": kind}, found
+        return {"digest": decks.digest(deck), "name": title, "icon": icon, "chosen": bool(chosen), "turn": decks.turn_of(str(item["ydk"])),
+                "cards": deck, "kind": kind}, found
 
     async def check_decks(self, request):
         """Whether decks may play, for anybody: no account is needed and nothing is kept."""
@@ -308,7 +309,7 @@ class Ladder:
         out = []
         for item in body["decks"]:
             deck, found = self.read_deck(item, environment)
-            out.append({"name": deck["name"], "ok": not found, "kind": deck["kind"][1] or None,
+            out.append({"name": deck["name"], "ok": not found, "kind": deck["kind"][1] or None, "turn": deck["turn"],
                         "problems": [dict(zip(("zh", "en", "ja"), problem)) for problem in found[:20]]})
         return web.json_response({"environment": environment.id, "list": environment.effective, "decks": out})
 
@@ -320,7 +321,9 @@ class Ladder:
         side = "a" if match["slot_a"] == slot else "b"
         deck = self.store.one("SELECT digest, name, cards FROM decks WHERE id=?", match["deck_" + side])
         return {"id": match["id"], "host": self.config["public_host"], "port": self.config["tcp_port"],
-                "code": json.loads(match["codes"])[side], "games": GAMES, "goes_first": side == "a", "rated": bool(match["rated"]),
+                "code": json.loads(match["codes"])[side], "games": GAMES, "rated": bool(match["rated"]),
+                "first": [first == side for first in match["firsts"]],  # game by game
+                "goes_first": match["firsts"][0] == side,  # in game 1: an SDK before 1.8 knows only this, and takes game 2 for the other way round
                 "played": len(self.store.all("SELECT 1 FROM games WHERE match=?", match["id"])),
                 "deck": {"digest": deck["digest"], "name": deck["name"], **json.loads(deck["cards"])}}
 
@@ -359,6 +362,8 @@ class Ladder:
             problems = decks.check(json.loads(deck["cards"]), environment, self.cards)  # again, right before the match
             if problems:
                 raise self.illegal([tuple(f"{deck['name']}: {text}" for text in problem) for problem in problems])
+            if body.get("turn"):  # since SDK 1.8: the agent's pick_turn, over what the deck's file says
+                deck["turn"] = decks.turn(body["turn"])
             future = asyncio.get_running_loop().create_future()
             since = self.queued[slot][1] if slot in self.queue_now() else time.time()
             self.waiting[slot] = (entry, deck, slot, future)
@@ -610,8 +615,10 @@ class Ladder:
         chosen = [deck for _, deck, *_ in people]
         seeds = [[secrets.randbits(32) for _ in range(8)] for _ in range(GAMES)]
         rated = not any(entry["sparring"] for entry, *_ in people)
+        turns = dict(zip("ab", (deck["turn"] for deck in chosen)))
+        firsts = "".join(side if turns[side] == "first" else OTHER[side] for side in CHOOSERS)
         number = self.store.create_match(season["id"], people[0][0]["id"], people[1][0]["id"], chosen[0]["id"], chosen[1]["id"],
-                                         slots[0], slots[1], seeds, self.engine, rated=rated)
+                                         slots[0], slots[1], seeds, self.engine, rated=rated, firsts=firsts)
         if number is None:  # the season was closed meanwhile
             return False
         self.places[number], waits = {}, [self.waited(slot, time.time()) for slot in slots]
@@ -622,7 +629,7 @@ class Ladder:
             self.opening[slot] = self.waiting.pop(slot)[3]
             self.places[number][slot] = self.queued.pop(slot, None)
         try:
-            opened = await self.open_room(season, number, people, chosen, seeds)
+            opened = await self.open_room(season, number, people, chosen, self.plan(self.store.match(number), 1))
             if opened and self.leaving.intersection(slots):  # one of them left meanwhile, and neither has been told
                 self.requeue(number, None)
                 await self.void(self.store.match(number), "left")
@@ -642,12 +649,12 @@ class Ladder:
                 if not future.done():
                     future.set_result(self.store.match_of_slot(slot))
 
-    async def open_room(self, season, number, people, chosen, seeds):
+    async def open_room(self, season, number, people, chosen, plan):
         names = [entry["name"] for entry, *_ in people]
         body = {"room_id": f"{season['ladder']}-{season['number']}", "match_id": str(number), "engine": "native-pvp",
                 "players": {side: {"name": name} for side, name in zip("ab", seat_names(names))},
                 "decks": {side: {"name": deck["name"], **json.loads(deck["cards"])} for side, deck in zip("ab", chosen)},
-                "continuous_series": True, "format": "nc", **self.plan(seeds, 1)}
+                "continuous_series": True, "format": "nc", **plan}
         try:
             answer = await self.gateway("POST", "/api/sessions", body)
             self.store.set_session(number, answer["session"]["id"], answer["native"]["player_codes"])
@@ -664,10 +671,11 @@ class Ladder:
         return True
 
     @staticmethod
-    def plan(seeds, number):
-        first = "a" if number == 1 else "b"
+    def plan(match, number):
+        """What the gateway is told about a game."""
+        first = match["firsts"][number - 1]
         return {"game_number": number, "seat_plan": {first: 0, OTHER[first]: 1}, "required_first_player": first,
-                "seed": seeds[number - 1], "seed_mode": "independent"}
+                "seed": json.loads(match["seeds"])[number - 1], "seed_mode": "independent"}
 
     async def duel_event(self, request):
         """The gateway reports a finished game; the answer says what comes next. Repeats are harmless."""
@@ -681,7 +689,6 @@ class Ladder:
         if not match or match["session"] not in (None, event["session_id"]) or match["status"] == "void":
             return web.json_response(over)
         number = event["game_number"]
-        plan = self.plan(json.loads(match["seeds"]), number)
         replay = self.read_replay(match, event)
         if replay is False:
             LOG.error("match %s game %s: the replay does not hold the registered decks", match["id"], number)
@@ -692,13 +699,12 @@ class Ladder:
                     LOG.error("match %s stays as it is: %s", match["id"], problem)
             return web.json_response(over)
         reason = REASONS.get(event["reason"], "effect" if event["reason"] >= 16 else "other")
-        if self.store.record_game(match["id"], number, plan["required_first_player"], event["winner"], reason, event.get("turns")):
+        if self.store.record_game(match["id"], number, match["firsts"][number - 1], event["winner"], reason, event.get("turns")):
             LOG.info("match %s game %s: %s wins (%s)", match["id"], number, event["winner"], reason)
         if replay:
             self.keep_replay(match["id"], number, replay)
         if number < GAMES and self.store.match(match["id"])["status"] == "playing":
-            return web.json_response({**over, "next_game": self.plan(json.loads(match["seeds"]), number + 1),
-                                      "series_finished": False})
+            return web.json_response({**over, "next_game": self.plan(match, number + 1), "series_finished": False})
         return web.json_response(over)
 
     def read_replay(self, match, event):
@@ -719,7 +725,7 @@ class Ladder:
         if hashlib.sha256(payload).hexdigest() != info.get("sha256"):
             LOG.error("match %s: replay checksum differs", match["id"])
             return None
-        first = "a" if event["game_number"] == 1 else "b"
+        first = match["firsts"][event["game_number"] - 1]
         for side, (main, extra) in zip((first, OTHER[first]), recorded):
             registered = json.loads(self.store.one("SELECT cards FROM decks WHERE id=?", match["deck_" + side])["cards"])
             if sorted(main) != sorted(registered["main"]) or sorted(extra) != sorted(registered["extra"]):
@@ -748,9 +754,8 @@ class Ladder:
         self.store.set_replay(match, number, digest, len(payload))
 
     async def forfeit(self, match, loser):
-        for number in range(1, GAMES + 1):
-            self.store.record_game(match["id"], number, self.plan([None] * GAMES, number)["required_first_player"],
-                                   OTHER[loser], "disconnect")
+        for number, first in enumerate(match["firsts"], 1):
+            self.store.record_game(match["id"], number, first, OTHER[loser], "disconnect")
         LOG.info("match %s: %s forfeits", match["id"], loser)
         await self.close_session(match)
 

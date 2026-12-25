@@ -92,6 +92,10 @@ def test_ydk():
     with pytest.raises(decks.Refused):
         decks.parse_ydk("#main\nabc")
     assert decks.digest(deck([1, 2])) == decks.digest(deck([2, 1])) != decks.digest(deck([1], [2]))
+    assert [decks.turn_of(text) for text in (text, "\ufeff#turn:second\n#main\n1", "#main\r\n1\r\n# turn: x\r\n#Turn : FIRST\r\n")] == ["first", "second", "first"]
+    for wrong in ("#turn:", "#turn:2"):
+        with pytest.raises(decks.Refused):
+            decks.turn_of(wrong)
 
 
 def test_kinds(cards, tmp_path):

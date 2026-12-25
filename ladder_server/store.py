@@ -55,18 +55,21 @@ CREATE TABLE IF NOT EXISTS games(match INTEGER NOT NULL REFERENCES matches(id), 
   first TEXT NOT NULL CHECK(first IN ('a', 'b')), winner TEXT NOT NULL CHECK(winner IN ('a', 'b', 'draw')),
   reason TEXT NOT NULL, turns INTEGER, replay_sha256 TEXT, replay_bytes INTEGER, finished REAL NOT NULL,
   PRIMARY KEY(match, number));
-CREATE TABLE IF NOT EXISTS scores(season INTEGER NOT NULL REFERENCES seasons(id),
+CREATE TABLE IF NOT EXISTS tallies(season INTEGER NOT NULL REFERENCES seasons(id),
   first INTEGER NOT NULL REFERENCES entries(id), first_kind INTEGER NOT NULL REFERENCES kinds(id),
-  second INTEGER NOT NULL REFERENCES entries(id), second_kind INTEGER NOT NULL REFERENCES kinds(id),
+  second INTEGER NOT NULL REFERENCES entries(id), second_kind INTEGER NOT NULL REFERENCES kinds(id), ceded INTEGER NOT NULL,
   wins INTEGER NOT NULL, draws INTEGER NOT NULL, games INTEGER NOT NULL, day INTEGER NOT NULL, score REAL NOT NULL, weight REAL NOT NULL,
-  PRIMARY KEY(season, first, first_kind, second, second_kind)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS scores_by_second ON scores(season, second, second_kind, first, first_kind, wins, draws, games);
+  PRIMARY KEY(season, first, first_kind, second, second_kind, ceded)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS tallies_by_second ON tallies(season, second, second_kind, first, first_kind, wins, draws, games);
 CREATE TABLE IF NOT EXISTS archived(folder INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, removed REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS counts(day INTEGER NOT NULL, what TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL,
   PRIMARY KEY(day, what, who)) WITHOUT ROWID;
-"""  # scores: the finished matches added up, so that no page and no rating reads them all. It can always be made again
+"""  # tallies: the finished matches added up, so that no page and no rating reads them all. It can always be made again
 #      from the games. wins and draws are those of the agent going first; score and weight have decayed up to that day.
+#      ceded: the agent going second had the choice (CHOOSERS) and gave the first turn away.
+#      seasons.first_edge: what having that choice is worth, see rating.py; the name is from when nobody could choose.
 GAMES = 2
+CHOOSERS = "ab"  # who chooses in each game of a match who goes first; matches.firsts has the outcome in the same form
 PENDING = 200  # requests that may wait for the administrator
 PENDING_NEAR = 5  # and from one address
 AGENTS = 200  # agent versions of one account in a season
@@ -113,7 +116,9 @@ class Store:
                                         ("accounts", "sparring", "INTEGER NOT NULL DEFAULT 0"),  # the ladder's own agents, for when nobody else waits
                                         ("accounts", "told", "INTEGER NOT NULL DEFAULT 0"),  # the administrator got a message about it
                                         ("matches", "rated", "INTEGER NOT NULL DEFAULT 1"),  # 0: against the sparring partner; no rating learns of it
+                                        ("matches", "firsts", f"TEXT NOT NULL DEFAULT '{CHOOSERS}'"),  # who goes first, a letter a game
                                         ("decks", "chosen", "INTEGER NOT NULL DEFAULT 0"),  # its participant named the icon: it is not its type's
+                                        ("decks", "turn", "TEXT NOT NULL DEFAULT 'first'"),  # first or second: what its participant chooses with it
                                         ("entries", "off", "REAL"),  # when the administrator took it off the rankings; its next rated match brings it back
                                         ("entries", "last", "REAL")):  # when its last rated match ended: one that plays no more holds no rank
                 if column not in {row["name"] for row in self.all(f"PRAGMA table_info({table})")}:
@@ -123,6 +128,9 @@ class Store:
                     if column == "chosen":  # until now a type took the icon of the deck that came last: another one was named, or
                         # was picked from an earlier deck by a rule that is gone, and that deck gets its type's when it is entered again
                         self.db.execute("UPDATE decks SET chosen = icon != (SELECT icon FROM kinds WHERE id=decks.kind)")
+            if self.one("SELECT 1 FROM sqlite_master WHERE name='scores'"):  # the tallies before anybody could choose; an older version makes it anew
+                self.db.execute("DROP TABLE scores")
+                self._count_again()
             for side in "ab":  # the matches no rating counts are in no score: these find them, and count them, without a walk
                 self.db.execute(f"CREATE INDEX IF NOT EXISTS matches_unrated_{side} ON matches(season, {side}) WHERE status='done' AND rated=0")
         self.secret = own_secret(Path(path).with_name("account.secret"))
@@ -255,7 +263,7 @@ class Store:
         return True
 
     def enter(self, account, season, name, version, decks, sdk=""):
-        """Register (or update) an agent version with its decks. decks: [{digest, name, icon, cards, kind: (key, names, icon)}]."""
+        """Register (or update) an agent version with its decks. decks: see read_deck in app.py."""
         now = time.time()
         with self.transaction():
             owner = self.one("SELECT account FROM agents WHERE name=?", name)
@@ -274,11 +282,11 @@ class Store:
             entry = self.one("SELECT id FROM entries WHERE season=? AND agent=?", season, agent)["id"]
             ladder = self.one("SELECT ladder FROM seasons WHERE id=?", season)["ladder"]
             for deck in decks:
-                if self.db.execute("UPDATE decks SET name=?, icon=?, chosen=? WHERE entry=? AND digest=?",
-                                   (deck["name"], deck["icon"], deck["chosen"], entry, deck["digest"])).rowcount:
+                if self.db.execute("UPDATE decks SET name=?, icon=?, chosen=?, turn=? WHERE entry=? AND digest=?",
+                                   (deck["name"], deck["icon"], deck["chosen"], deck["turn"], entry, deck["digest"])).rowcount:
                     continue
-                self.db.execute("INSERT INTO decks(entry, digest, name, icon, chosen, cards, kind) VALUES(?,?,?,?,?,?,?)",
-                                (entry, deck["digest"], deck["name"], deck["icon"], deck["chosen"], json.dumps(deck["cards"]), self._kind(ladder, *deck["kind"])))
+                self.db.execute("INSERT INTO decks(entry, digest, name, icon, chosen, turn, cards, kind) VALUES(?,?,?,?,?,?,?,?)",
+                                (entry, deck["digest"], deck["name"], deck["icon"], deck["chosen"], deck["turn"], json.dumps(deck["cards"]), self._kind(ladder, *deck["kind"])))
         return entry
 
     def _kind(self, ladder, key, name, icon):
@@ -322,8 +330,9 @@ class Store:
 
     # matches
 
-    def create_match(self, season, a, b, deck_a, deck_b, slot_a, slot_b, seeds, engine, rated=True):
-        """The number of the new match; None if the season is no longer open. rated: False for a match that no rating counts."""
+    def create_match(self, season, a, b, deck_a, deck_b, slot_a, slot_b, seeds, engine, rated=True, firsts=CHOOSERS):
+        """The number of the new match; None if the season is no longer open. rated: False for a match that no rating counts.
+        firsts: who goes first in each game."""
         now = time.time()
         with self.transaction():
             if self.one("SELECT status FROM seasons WHERE id=?", season)["status"] != "open":
@@ -331,9 +340,9 @@ class Store:
             for deck in (deck_a, deck_b):
                 self.db.execute("UPDATE decks SET used=? WHERE id=?", (now, deck))
             return self.db.execute(
-                "INSERT INTO matches(season, a, b, deck_a, deck_b, slot_a, slot_b, seeds, engine, status, created, rated) "
-                "VALUES(?,?,?,?,?,?,?,?,?,'playing',?,?)",
-                (season, a, b, deck_a, deck_b, slot_a, slot_b, json.dumps(seeds), engine, now, int(bool(rated)))).lastrowid
+                "INSERT INTO matches(season, a, b, deck_a, deck_b, slot_a, slot_b, seeds, engine, status, created, rated, firsts) "
+                "VALUES(?,?,?,?,?,?,?,?,?,'playing',?,?,?)",
+                (season, a, b, deck_a, deck_b, slot_a, slot_b, json.dumps(seeds), engine, now, int(bool(rated)), firsts)).lastrowid
 
     def set_session(self, match, session, codes):
         self.db.execute("UPDATE matches SET session=?, codes=? WHERE id=?", (session, json.dumps(codes), match))
@@ -350,7 +359,7 @@ class Store:
 
     def pair_games(self, season):
         out = {}
-        for row in self.all("SELECT first, second, SUM(games) AS n FROM scores WHERE season=? GROUP BY 1, 2", season):
+        for row in self.all("SELECT first, second, SUM(games) AS n FROM tallies WHERE season=? GROUP BY 1, 2", season):
             pair = frozenset((row["first"], row["second"]))
             out[pair] = out.get(pair, 0) + row["n"]
         return out
@@ -421,7 +430,7 @@ class Store:
             self.db.execute("UPDATE entries SET games=games+? WHERE id=?", (sign * GAMES, row[side]))
         a, b = row["a"], row["b"]
         self._last("WHERE id IN (?,?)", a, b)
-        self.db.execute("DELETE FROM scores WHERE season=? AND ((first=? AND second=?) OR (first=? AND second=?))", (row["season"], a, b, b, a))
+        self.db.execute("DELETE FROM tallies WHERE season=? AND ((first=? AND second=?) OR (first=? AND second=?))", (row["season"], a, b, b, a))
         self._count("m.status='done' AND ((m.a=? AND m.b=?) OR (m.a=? AND m.b=?))", a, b, b, a)
         self._refit(row["season"], time.time())
 
@@ -431,20 +440,21 @@ class Store:
         self.db.execute(f"UPDATE entries SET last=NULLIF(MAX({a}, {b}), 0) {which}", values)
 
     def _count(self, which, *values):
-        """Add the games of these matches to the scores. A match that is not rated is in no score."""
-        key = ("season", "first", "first_kind", "second", "second_kind")
+        """Add the games of these matches to the tallies. A match that is not rated is in none."""
+        key = ("season", "first", "first_kind", "second", "second_kind", "ceded")
         for new in self.all(
                 "SELECT m.season, s.decay, CASE g.first WHEN 'a' THEN m.a ELSE m.b END AS first, CASE g.first WHEN 'a' THEN da.kind ELSE db.kind END AS first_kind, "
                 "CASE g.first WHEN 'a' THEN m.b ELSE m.a END AS second, CASE g.first WHEN 'a' THEN db.kind ELSE da.kind END AS second_kind, "
-                "CAST((g.finished + ?) / ? AS INTEGER) AS day, SUM(g.winner=g.first) AS wins, SUM(g.winner='draw') AS draws, COUNT(*) AS games "
+                f"g.first != substr('{CHOOSERS}', g.number, 1) AS ceded, CAST((g.finished + ?) / ? AS INTEGER) AS day, "
+                "SUM(g.winner=g.first) AS wins, SUM(g.winner='draw') AS draws, COUNT(*) AS games "
                 "FROM matches m JOIN seasons s ON s.id=m.season JOIN games g ON g.match=m.id JOIN decks da ON da.id=m.deck_a "
-                f"JOIN decks db ON db.id=m.deck_b WHERE m.rated AND ({which}) GROUP BY 1, 3, 4, 5, 6, 7", rating.DAY_OFFSET, rating.DAY, *values):
+                f"JOIN decks db ON db.id=m.deck_b WHERE m.rated AND ({which}) GROUP BY 1, 3, 4, 5, 6, 7, 8", rating.DAY_OFFSET, rating.DAY, *values):
             place = [new[name] for name in key]
-            old = self.one(f"SELECT * FROM scores WHERE {' AND '.join(name + '=?' for name in key)}", *place) or {
+            old = self.one(f"SELECT * FROM tallies WHERE {' AND '.join(name + '=?' for name in key)}", *place) or {
                 "wins": 0, "draws": 0, "games": 0, "day": new["day"], "score": 0.0, "weight": 0.0}
             day = max(old["day"], new["day"])
             aged, fresh = (new["decay"] ** (day - part["day"]) for part in (old, new))
-            self.db.execute("INSERT OR REPLACE INTO scores VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
+            self.db.execute("INSERT OR REPLACE INTO tallies VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (
                 *place, *(old[name] + new[name] for name in ("wins", "draws", "games")), day,
                 aged * old["score"] + fresh * (new["wins"] + new["draws"] / 2), aged * old["weight"] + fresh * new["games"]))
 
@@ -465,20 +475,25 @@ class Store:
             noted = ", ".join(f"{name}_{side}=(SELECT {value} FROM entries WHERE id=matches.{side})"
                               for name, value in (("before", "elo"), ("after", "elo"), ("error", "error")))
             self.db.execute(f"UPDATE matches SET {noted} WHERE status='done' AND rated=0 AND after_{side} IS NULL")
-        self.db.execute("DELETE FROM scores")
+        self.db.execute("DELETE FROM tallies")
         self._count("m.status='done'")
 
     def _refit(self, season, now):
         decay = self.one("SELECT decay FROM seasons WHERE id=?", season)["decay"]
         today = rating.day(now)
-        rows = self.all("SELECT * FROM scores WHERE season=?", season)
+        rows = self.all("SELECT * FROM tallies WHERE season=?", season)
         combinations = sorted({(row[side], row[side + "_kind"]) for row in rows for side in ("first", "second")})
         entries, kinds = (sorted(set(ids)) for ids in zip(*combinations)) if combinations else ([], [])
         index = {combination: i for i, combination in enumerate(combinations)}
         totals = {}
         for row in rows:
-            weight = decay ** max(0, today - row["day"])
-            totals[index[row["first"], row["first_kind"]], index[row["second"], row["second_kind"]]] = weight * row["score"], weight * row["weight"]
+            aged = decay ** max(0, today - row["day"])
+            chooser, other, score = "first", "second", row["score"]
+            if row["ceded"]:
+                chooser, other, score = other, chooser, row["weight"] - score
+            total = totals.setdefault(tuple(index[row[side], row[side + "_kind"]] for side in (chooser, other)), [0.0, 0.0])
+            total[0] += aged * score
+            total[1] += aged * row["weight"]
         fitted = rating.fit([(entries.index(entry), kinds.index(kind)) for entry, kind in combinations], totals)
         self.db.executemany("UPDATE entries SET elo=?, error=? WHERE id=?",
                             [(*value, entry) for value, entry in zip(fitted.agents, entries)])
@@ -489,7 +504,7 @@ class Store:
                             [(season, kind, *value) for value, kind in zip(fitted.kinds, kinds)])
         self.db.executemany("INSERT INTO entry_ratings VALUES(?,?,?,?)",
                             [(*combination, *value) for value, combination in zip(fitted.combinations, combinations)])
-        self.db.execute("UPDATE seasons SET first_edge=? WHERE id=?", (fitted.first, season))
+        self.db.execute("UPDATE seasons SET first_edge=? WHERE id=?", (fitted.choice, season))
 
     # reading
 
@@ -499,7 +514,7 @@ class Store:
         for side in ("first", "second"):
             wins = "wins" if side == "first" else "games-wins-draws"
             for row in self.all(f"SELECT {side} AS entry, {side}_kind AS kind, SUM({wins}) AS wins, SUM(draws) AS draws, SUM(games) AS games "
-                                "FROM scores WHERE season=? GROUP BY 1, 2", season):
+                                "FROM tallies WHERE season=? GROUP BY 1, 2", season):
                 out.setdefault((row["entry"], row["kind"]), {"first": [0, 0, 0], "second": [0, 0, 0]})[side] = [row["wins"], row["draws"], row["games"]]
         return out
 
@@ -507,7 +522,7 @@ class Store:
         """This entry's results per own deck type and per opponent, as {key: {first: [wins, draws, games], second: ...}}."""
         decks, opponents = {}, {}
         for side, other, wins in (("first", "second", "wins"), ("second", "first", "games-wins-draws")):
-            for row in self.all(f"SELECT {side}_kind AS kind, {other} AS opponent, {wins} AS wins, draws, games FROM scores WHERE season=? AND {side}=?",
+            for row in self.all(f"SELECT {side}_kind AS kind, {other} AS opponent, {wins} AS wins, draws, games FROM tallies WHERE season=? AND {side}=?",
                                 season, entry):
                 for table, key in ((decks, row["kind"]), (opponents, row["opponent"])):
                     total = table.setdefault(key, {"first": [0, 0, 0], "second": [0, 0, 0]})[side]
@@ -543,7 +558,7 @@ class Store:
             counted += [kind, kind]
             where.append("(deck_a IN (SELECT id FROM decks WHERE kind=?) OR deck_b IN (SELECT id FROM decks WHERE kind=?))")
             values += [kind, kind]
-        total = self.one("SELECT COALESCE(SUM(games), 0) AS n FROM scores WHERE " + " AND ".join(played), *counted)["n"] // GAMES
+        total = self.one("SELECT COALESCE(SUM(games), 0) AS n FROM tallies WHERE " + " AND ".join(played), *counted)["n"] // GAMES
         if kind:
             where.append("rated")
         else:

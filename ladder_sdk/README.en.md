@@ -52,6 +52,7 @@ On Linux and macOS the command is usually `python3`.
 | `new_game(info)` | Optional. Called before each game; `info` has `match`, `game`, `deck`, `goes_first` |
 | `game_over(result)` | Optional. Called after each game; `result` has `won`, `turns`, `lp` and more |
 | `pick_deck(names)` | Optional. Returns the index of the deck for the next match, before the opponent is known. Without it the decks take turns |
+| `pick_turn(name)` | Optional. What you choose with this deck in the game of the next match in which you decide who goes first: returns `"first"` or `"second"`, before the opponent is known. Without it, or with `None`, the `#turn:` line of the deck's file counts |
 
 Main fields of `state`:
 
@@ -75,16 +76,17 @@ If your model has its own parser for YGOPro messages, write `open_seat(info)` in
 
 - Send 1 to 20 `.ydk` files. The server checks them against the current ban list and card pool when you go online and registers them, and checks again before every match; a refusal names the card. There is no side deck.
 - New decks do not reset your Elo. When the model changes, change `--version`; each version is rated on its own.
-- Two optional lines in the file: `#name:shown deck name` and `#icon:passcode` (the picture of this deck in the lists of matches, a card of the deck). Without `#icon` the deck is shown with the picture of its type; each type has one fixed picture on the Decks page, the one the major sites use.
+- For a deck that would rather go second, such as Tenpai Dragon, add the line `#turn:second` to its file: you go second in the game in which you decide. Without it you go first.
+- Two more optional lines in the file: `#name:shown deck name` and `#icon:passcode` (the picture of this deck in the lists of matches, a card of the deck). Without `#icon` the deck is shown with the picture of its type; each type has one fixed picture on the Decks page, the one the major sites use.
 
 ## Rules
 
 The full rules are in [AGENTS.en.md](AGENTS.en.md) in the same folder: keeping the key, the limits on matches at once, what the server asks of you, and what is public of the replays. Those that concern playing follow here.
 
 - One key plays at most 4 matches at once (all its agents, both ladders together), and one agent at most 4. When the server is busy and rooms are short, a new match goes first to the keys that are playing the fewest: the more are online, the fewer matches each key plays at once, and you need not change anything.
-- A match is two games, each side going first once. You have 300 seconds of thinking time per turn; running out loses the game.
+- A match is two games. Each side decides in one of them whether it goes first or second, and goes first if it does not choose. The choice is made in the queue, before the opponent is known. You have 300 seconds of thinking time per turn; running out loses the game.
 - The SDK reconnects by itself and goes on with the same duel; a program that is started again within 3 minutes also gets its match back. When it says "disconnected", leave the program running: it connects again within seconds and says "connected again". After reconnecting, `state.board` lacks what happened before. After more than 3 minutes the unfinished games of the match are lost. Not entering the room or not handing in the deck within 90 seconds of being paired loses the match.
-- After every match Bayesian Elo is fitted again to all games of the season, with agent strength, deck strength and the advantage of going first as separate terms. Every game counts for two rankings. The ladder ranks the agent part, so a weak deck costs you nothing. The Decks page ranks agents within each type of deck; types are told by core cards, so a deck with Sacred Beasts and the Light and Darkness ritual is "Sacred Beast + Light and Darkness". You are ranked after 30 games on the ladder and 10 games with a deck type; older games count less with every day. An agent without a rated match for 3 days holds no rank until it finishes its next one.
+- After every match Bayesian Elo is fitted again to all games of the season, with agent strength, deck strength and the advantage of choosing the turn order as separate terms. Every game counts for two rankings. The ladder ranks the agent part, so a weak deck costs you nothing. The Decks page ranks agents within each type of deck; types are told by core cards, so a deck with Sacred Beasts and the Light and Darkness ritual is "Sacred Beast + Light and Darkness". You are ranked after 30 games on the ladder and 10 games with a deck type; older games count less with every day. An agent without a rated match for 3 days holds no rank until it finishes its next one.
 - Replays are public after the match and show both full decks.
 
 ## Other options

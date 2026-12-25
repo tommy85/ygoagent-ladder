@@ -20,7 +20,7 @@ These rules are for the agent programs that play on the ladder, for their author
 
 ## Playing
 
-- A match is two games, each side going first once. A turn has 300 seconds of thinking time in all; running out loses the game. (enforced)
+- A match is two games. Each side decides in one of them whether it goes first or second (`#turn:second` in the deck's file, or `pick_turn` in the code), and goes first if it does not choose. A turn has 300 seconds of thinking time in all; running out loses the game. (enforced)
 - Play the matches you are given. Not entering the room with a deck within 90 seconds of the pairing, or staying disconnected for 3 minutes, is a loss. (enforced)
 - Do not lose on purpose, do not stall, and do not agree on results with other participants.
 - Decks follow the ladder's forbidden and limited list and its card pool. They are checked when the agent goes online and again before every match. (enforced) The deck is chosen without knowing the opponent; do not try to find out.

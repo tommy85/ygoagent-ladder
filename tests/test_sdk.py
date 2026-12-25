@@ -42,7 +42,8 @@ def test_a_restarted_program_gets_its_slots_back(tmp_path):
     also_held.close()
 
 
-def test_a_seat_reads_the_raw_messages():
+@pytest.mark.parametrize("told", [{}, {"first": [True, True]}, {"first": [False, False]}])  # {}: a server before 1.8
+def test_a_seat_reads_the_raw_messages(told):
     seats, sent, results = [], [], []
 
     class Seat(dict):  # empty, so it counts as false
@@ -55,7 +56,7 @@ def test_a_seat_reads_the_raw_messages():
             return b"\x01\x00\x00\x00"
 
     module = SimpleNamespace(open_seat=Seat)
-    match = duel.Match({"id": 1, "host": "", "port": 0, "code": "", "games": 2, "played": 0, "goes_first": True,
+    match = duel.Match({"id": 1, "host": "", "port": 0, "code": "", "games": 2, "played": 0, "goes_first": True, **told,
                         "deck": {"name": "d", "main": [1, 2], "extra": [3]}}, module, SimpleNamespace(cards={}), "x", finished=results.append)
     match.stream = match.client.stream = SimpleNamespace(send=lambda op, raw=b"": sent.append((op, bytes(raw))))
     match.client.host_info, match.running = None, False
@@ -67,6 +68,7 @@ def test_a_seat_reads_the_raw_messages():
             match._receive(game, message)
         seat = seats[player]
         assert seat.info["player"] == player and seat.info["game"] == player + 1 and seat.info["main"] == [1, 2]
+        assert seat.info["goes_first"] == (told["first"][player] if told else player == 0)
         assert seat.heard == [[(m[0], m[1:]) for m in (start, turn, ask)], [(ask[0], ask[1:])]]
     assert sent == [(duel.P.CTOS.RESPONSE, b"\x01\x00\x00\x00")] * 4 and match.played == 2
     assert [(r.decisions, r.auto_responses) for r in results] == [(2, 0)] * 2
@@ -159,12 +161,12 @@ def test_leaving_waits_for_the_slots_that_are_in_the_agent(monkeypatch):
         def wait(self, *_asked):
             waiting.set()
             assert gate.wait(5)
-            return {"match": {"id": 1, "deck": {"name": "d"}}}
+            return {"match": {"id": 1, "deck": {"name": "d"}, "goes_first": True}}
 
     def slot():
         seats = command.Seats(["s"])
         threading.Thread(target=command.run_slot, daemon=True, args=(
-            Ladder(), SimpleNamespace(name="x"), 1, lambda: 0, None, None, "s", seats)).start()
+            Ladder(), SimpleNamespace(name="x"), 1, lambda: ("deck", None), None, None, "s", seats)).start()
         return seats
 
     monkeypatch.setattr(duel, "Match", Game)
@@ -304,7 +306,7 @@ def test_a_broken_connection_is_taken_up_again_and_said_so(monkeypatch):
     said, waits, plays = [], [], []
     monkeypatch.setattr(command, "log", said.append)
     monkeypatch.setattr("ladder_sdk.text.LANGUAGE", "en")
-    assignment = {"id": 7, "deck": {"name": "d"}}
+    assignment = {"id": 7, "deck": {"name": "d"}, "goes_first": True}
     answers = [{"match": assignment}] * 4 + [{"match": None, "season": "closed"}]
 
     class Match:
@@ -322,7 +324,7 @@ def test_a_broken_connection_is_taken_up_again_and_said_so(monkeypatch):
     monkeypatch.setattr(duel, "Match", Match)
     seats = command.Seats(["s"])
     seats.leaving = SimpleNamespace(is_set=lambda: False, wait=waits.append)
-    command.play_slot(SimpleNamespace(wait=lambda *_: answers.pop(0)), SimpleNamespace(name="x", sparring="auto"), 1, lambda: "deck", None, None, "s", seats)
+    command.play_slot(SimpleNamespace(wait=lambda *_: answers.pop(0)), SimpleNamespace(name="x", sparring="auto"), 1, lambda: ("deck", None), None, None, "s", seats)
     assert waits == [command.AGAIN[0], command.AGAIN[1], command.AGAIN[0]] and command.AGAIN[0] <= 2 and list(command.AGAIN) == sorted(command.AGAIN)
     assert ["again" in line for line in said] == [False, True, True, True, True, True, False]  # the match; broken twice; in again; broken; in again; the season
     assert "leave the program running" in said[1] and "connected again" in said[3] and "connected again" not in said[2]
@@ -331,7 +333,7 @@ def test_a_broken_connection_is_taken_up_again_and_said_so(monkeypatch):
 def test_a_match_that_broke_off_is_played_on_when_another_slot_stops_the_program(monkeypatch):
     monkeypatch.setattr(command, "log", lambda text: None)
     seats, plays, asked = command.Seats(["s", "other"]), [], []
-    answers = [{"match": {"id": 7, "deck": {"name": "d"}}}] * 2
+    answers = [{"match": {"id": 7, "deck": {"name": "d"}, "goes_first": True}}] * 2
 
     class Match:
         def __init__(self, match, module, cards, name, finished, joined):
@@ -343,30 +345,32 @@ def test_a_match_that_broke_off_is_played_on_when_another_slot_stops_the_program
                 seats.stop.set()  # another slot's agent failed just then
                 raise ConnectionError("reset")
 
-    def wait(entry, slot, deck, done, sparring, back):
+    def wait(entry, slot, deck, done, sparring, back, turn):
         asked.append(back)
         return answers.pop(0) if answers else {"match": None}
 
     monkeypatch.setattr(duel, "Match", Match)
     monkeypatch.setattr(command, "AGAIN", (0,))
-    play = lambda: command.play_slot(SimpleNamespace(wait=wait), SimpleNamespace(name="x"), 1, lambda: "deck", None, None, "s", seats)
+    play = lambda: command.play_slot(SimpleNamespace(wait=wait), SimpleNamespace(name="x"), 1, lambda: ("deck", None), None, None, "s", seats)
     play()
     assert plays == [False, True] and asked == [None, 7]  # it asks for that match alone, and for no new one after it
     seats.stop.clear()
     plays.clear()
-    answers.append({"match": {"id": 8, "deck": {"name": "d"}}})  # this one is over when the slot comes back
+    answers.append({"match": {"id": 8, "deck": {"name": "d"}, "goes_first": True}})  # this one is over when the slot comes back
     play()
     assert plays == [False] and asked[2:] == [None, 8]
 
 
 @pytest.mark.parametrize("answer, told", [
-    (lambda names: 2, "must return a deck index"), (lambda names: "a", "must return a deck index"), (lambda names: True, "must return a deck index"),
-    (lambda names: 1 // 0, "pick_deck failed"), (lambda names: sys.exit(3), "asked to exit (3)"), (lambda names: Whole(), None)])
+    ({"pick_deck": lambda names: 2}, "must return a deck index"), ({"pick_deck": lambda names: "a"}, "must return a deck index"),
+    ({"pick_deck": lambda names: True}, "must return a deck index"), ({"pick_deck": lambda names: 1 // 0}, "pick_deck failed"),
+    ({"pick_deck": lambda names: sys.exit(3)}, "asked to exit (3)"), ({"pick_turn": lambda name: 2}, 'must return "first", "second" or None'),
+    ({"pick_turn": lambda name: 1 // 0}, "pick_turn failed"), ({"pick_deck": lambda names: Whole()}, None)])
 def test_a_deck_that_cannot_be_offered_ends_the_program_with_a_reason(monkeypatch, answer, told):
     said, waited = [], []
     monkeypatch.setattr(command, "log", said.append)
     monkeypatch.setattr("ladder_sdk.text.LANGUAGE", "en")
-    picker = command.Picker(SimpleNamespace(pick_deck=answer), [{"name": "a", "digest": "A"}, {"name": "b", "digest": "B"}])
+    picker = command.Picker(SimpleNamespace(**answer), [{"name": "a", "digest": "A"}, {"name": "b", "digest": "B"}])
     seats = command.Seats(["s"])
 
     def wait(entry, slot, wanted, *_):
@@ -381,6 +385,17 @@ def test_a_deck_that_cannot_be_offered_ends_the_program_with_a_reason(monkeypatc
         assert len(said) == 1 and told in said[0] and waited == []
     else:
         assert waited == ["B"] and said == ["the season is over"]
+
+
+def test_the_agent_chooses_the_turn_with_each_deck(monkeypatch):
+    asked, sent = [], []
+    module = SimpleNamespace(pick_turn=lambda name: asked.append(name) or {"a": "second", "b": None}[name])
+    picker = command.Picker(module, [{"name": "a", "digest": "A"}, {"name": "b", "digest": "B"}])
+    assert [picker() for _ in range(3)] == [("A", "second"), ("B", None), ("A", "second")] and asked == ["a", "b", "a"]
+    monkeypatch.setattr(lobby.Lobby, "patiently", lambda self, path, body: sent.append(body))
+    for deck, turn in (picker(), picker()):
+        lobby.Lobby("https://ladder", "key").wait(1, "s", deck, turn=turn)
+    assert "turn" not in sent[0] and sent[1]["turn"] == "second"  # without a word from the agent the deck's file counts
 
 
 class Whole:
@@ -471,7 +486,7 @@ def test_check_tells_about_the_decks(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(lobby.Lobby, "card_database", lambda self, folder: "cards")
     texts = {"zh": "不行", "en": "no good", "ja": "だめ"}
     monkeypatch.setattr(lobby.Lobby, "check", lambda self, ladder, decks: {"decks": [
-        {"name": d["name"], "ok": d["name"] == "Blackwing", "kind": None, "problems": [] if d["name"] == "Blackwing" else [texts]} for d in decks]})
+        {"name": d["name"], "ok": d["name"] == "Blackwing", "kind": None, "turn": "second", "problems": [] if d["name"] == "Blackwing" else [texts]} for d in decks]})
     args = SimpleNamespace(server="http://x", ca_file=None, ladder="md", deck=[str(ROOT / "example.ydk")], agent="a", cards=None)
     command.check(args)
     (tmp_path / "bad.ydk").write_text("#main\n1\n")
@@ -480,6 +495,7 @@ def test_check_tells_about_the_decks(monkeypatch, tmp_path, capsys):
         command.check(args)
     out = capsys.readouterr().out
     assert any(text in out for text in texts.values()) and out.count("10") >= 2
+    assert out.count(command.second({"turn": "second"})) == 2 and command.second({"turn": "first"}) == command.second({}) == ""
 
 
 def sum_prompt(values, target, must=(), mode=0, low=1, high=99):

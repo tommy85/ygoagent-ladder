@@ -61,27 +61,42 @@ def load(name):
     return module
 
 
+def second(deck):
+    """What to say of a deck whose file has #turn:second. A server before 1.8 does not tell."""
+    return say("（选后攻）", " (chooses to go second)", "（後攻を選択）") if deck.get("turn") == "second" else ""
+
+
 class Picker:
-    """Which deck to offer next: the agent's pick_deck, else each deck in turn."""
+    """What to offer for the next match: the deck of the agent's pick_deck, else each in turn, and what its pick_turn
+    says about going first with it, else None: what the deck's file says."""
 
     def __init__(self, module, decks):
-        self.pick, self.decks, self.turn, self.lock = getattr(module, "pick_deck", None), decks, 0, threading.Lock()
+        self.module, self.decks, self.count, self.lock = module, decks, 0, threading.Lock()
+
+    def ask(self, name, value, otherwise):
+        """What the agent's own function answers, if it has one."""
+        function = getattr(self.module, name, None)
+        try:
+            return function(value) if function else otherwise
+        except Exception:
+            traceback.print_exc()
+            raise SystemExit(say(f"agent 的 {name} 出错，停止参赛。", f"the agent's {name} failed; leaving.", f"エージェントの {name} でエラーが発生したため終了します。")) from None
 
     def __call__(self):
         with self.lock:
+            index = self.ask("pick_deck", [d["name"] for d in self.decks], self.count % len(self.decks))
+            self.count += 1
             try:
-                index = self.pick([d["name"] for d in self.decks]) if self.pick else self.turn % len(self.decks)
-            except Exception:
-                traceback.print_exc()
-                raise SystemExit(say("agent 的 pick_deck 出错，停止参赛。", "the agent's pick_deck failed; leaving.", "エージェントの pick_deck でエラーが発生したため終了します。")) from None
-            self.turn += 1
-        try:
-            index = None if isinstance(index, bool) else operator.index(index)  # any whole number, as NumPy's
-        except TypeError:
-            index = None
-        if index is None or not 0 <= index < len(self.decks):
-            raise SystemExit(say("pick_deck(names) 要返回卡组的序号", "pick_deck(names) must return a deck index", "pick_deck(names) はデッキの番号を返してください"))
-        return self.decks[index]["digest"]
+                index = None if isinstance(index, bool) else operator.index(index)  # any whole number, as NumPy's
+            except TypeError:
+                index = None
+            if index is None or not 0 <= index < len(self.decks):
+                raise SystemExit(say("pick_deck(names) 要返回卡组的序号", "pick_deck(names) must return a deck index", "pick_deck(names) はデッキの番号を返してください"))
+            turn = self.ask("pick_turn", self.decks[index]["name"], None)
+        if turn not in ("first", "second", None):
+            raise SystemExit(say('pick_turn(name) 要返回 "first"（先攻）、"second"（后攻）或 None', 'pick_turn(name) must return "first", "second" or None',
+                                 'pick_turn(name) は "first"（先攻）、"second"（後攻）、None のどれかを返してください'))
+        return self.decks[index]["digest"], turn
 
 
 AGAIN = (1, 2, 3, 5, 5, 10, 10, 15, 30)  # seconds before each further try to get back into a match: soon at first, as a new connection often gets through where the old one is stuck
@@ -222,13 +237,14 @@ def run_slot(lobby, args, entry, picker, module, cards, slot, seats):
 
 
 def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
-    from .duel import Match
+    from .duel import Match, order
     sparring = getattr(args, "sparring", "auto")
-    failures, last, done, wanted, tell, stop = 0, None, None, picker(), Queue(sparring), seats.stop
+    failures, last, done, tell, stop = 0, None, None, Queue(sparring), seats.stop
+    deck, turn = picker()
     while failures or not stop.is_set():  # when another slot stops the program, a match that broke off is still taken up again
         try:
             with seats.outside(slot):
-                answer = lobby.wait(entry, slot, wanted, done, sparring, last if stop.is_set() else None)
+                answer = lobby.wait(entry, slot, deck, done, sparring, last if stop.is_set() else None, turn)
         except LobbyError as problem:
             log(say(f"天梯拒绝了请求：{problem}", f"the ladder refused: {problem}", f"ラダーに拒否されました：{problem}"))
             stop.set()
@@ -245,8 +261,11 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
         if match["id"] != last:
             failures, last, tell = 0, match["id"], Queue(sparring)
             unrated = ("（对陪练，不计分）", " (against the sparring partner, not rated)", "（練習相手と対戦、レートには反映されません）") if match.get("rated") is False else ("", "", "")
-            log(say(f"第 {match['id']} 场，使用 {match['deck']['name']}{unrated[0]}", f"match {match['id']} with {match['deck']['name']}{unrated[1]}",
-                    f"第 {match['id']} マッチ、使用デッキ {match['deck']['name']}{unrated[2]}"))
+            places = [(f"第 {number} 局{'先攻' if first else '后攻'}", f"{'first' if first else 'second'} in game {number}", f"第 {number} デュエルは{'先攻' if first else '後攻'}")
+                      for number, first in enumerate(order(match), 1)]
+            zh, en, ja = ("，".join(p[0] for p in places), ", ".join(p[1] for p in places), "、".join(p[2] for p in places))
+            log(say(f"第 {match['id']} 场，使用 {match['deck']['name']}，{zh}{unrated[0]}", f"match {match['id']} with {match['deck']['name']}, going {en}{unrated[1]}",
+                    f"第 {match['id']} マッチ、使用デッキ {match['deck']['name']}、{ja}{unrated[2]}"))
         def finished(result, number=match["id"]):
             outcome = ("胜", "won", "勝ち") if result.won else ("平", "drew", "引き分け") if result.won is None else ("负", "lost", "負け")
             log(say(f"第 {number} 场：{outcome[0]}，{result.turns} 回合", f"match {number}: {outcome[1]} in {result.turns} turns",
@@ -284,7 +303,8 @@ def play_slot(lobby, args, entry, picker, module, cards, slot, seats):
             return
         finally:
             seats.games.pop(slot, None)
-        failures, done, wanted = 0, match["id"], picker()
+        failures, done = 0, match["id"]
+        deck, turn = picker()
 
 
 def play(args):
@@ -293,7 +313,7 @@ def play(args):
     lobby = Lobby(args.server, Path(args.key_file).read_text().strip(), args.ca_file)
     decks = read_decks(args.deck)
     entered = lobby.enter(args.ladder, args.name, args.version, decks)
-    names = ", ".join(d["name"] for d in entered["decks"])
+    names = ", ".join(d["name"] + second(d) for d in entered["decks"])
     number = entered["season"]  # 0 is the trial before season 1
     season = say(f"第 {number} 赛季", f"season {number}", f"シーズン {number}") if number else say("试运行", "trial", "試験運用")
     log(say(f"已报名 {args.ladder} {season}：{args.name} {args.version}，卡组 {names}",
@@ -357,7 +377,7 @@ def check(args):
         for deck in answer["decks"]:
             refused |= not deck["ok"]
             kind = (deck["kind"] or {}).get(LANGUAGE, "")
-            print(say(f"卡组 {deck['name']}（{kind}）：可以参赛", f"deck {deck['name']} ({kind}): may play", f"デッキ {deck['name']}（{kind}）：参加できます") if deck["ok"] else
+            print(say(f"卡组 {deck['name']}（{kind}）：可以参赛", f"deck {deck['name']} ({kind}): may play", f"デッキ {deck['name']}（{kind}）：参加できます") + second(deck) if deck["ok"] else
                   say(f"卡组 {deck['name']}：不合规", f"deck {deck['name']}: may not play", f"デッキ {deck['name']}：参加できません"))
             for problem in deck["problems"]:
                 print("  " + problem[LANGUAGE])

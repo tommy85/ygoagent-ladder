@@ -128,19 +128,19 @@ class Bench:
         assert response.status == status
         return await response.json()
 
-    async def agent(self, name, ladder="md", internal=False):
+    async def agent(self, name, ladder="md", internal=False, ydk=YDK):
         account = await self.post("/api/register", {"name": "acc " + name, "contact": "member " + name})
         key = account["key"]
         self.store.set_account(account["id"], status="active", internal=internal)
         entered = await self.post("/api/enter", {"ladder": ladder, "agent": name, "version": "1",
-                                                 "decks": [{"name": "deck " + name, "ydk": YDK}]}, key)
+                                                 "decks": [{"name": "deck " + name, "ydk": ydk}]}, key)
         return {"key": key, "entry": entered["entry"], "deck": entered["decks"][0]["digest"], "name": name}
 
-    def wait(self, agent, slot="s"):
-        return self.post("/api/wait", {"entry": agent["entry"], "slot": slot, "deck": agent["deck"]}, agent["key"])
+    def wait(self, agent, slot="s", **more):
+        return self.post("/api/wait", {"entry": agent["entry"], "slot": slot, "deck": agent["deck"], **more}, agent["key"])
 
-    async def pair(self, one, two):
-        first, second = await asyncio.gather(self.wait(one), self.wait(two))
+    async def pair(self, one, two, turns=({}, {})):
+        first, second = await asyncio.gather(self.wait(one, **turns[0]), self.wait(two, **turns[1]))
         return first["match"], second["match"]
 
     async def event(self, match, number, winner, replay=None, session=None, sign=KEY, **more):
@@ -211,6 +211,62 @@ def test_a_match_from_pairing_to_the_page(world):
         cards = await t.client.get("/files/cards.cdb.gz")
         assert (await cards.read())[:2] == b"\x1f\x8b"
         assert (await t.client.get("/files/cards.cdb.gz", headers={"If-None-Match": cards.headers["ETag"]})).status == 304
+    scenario(world, body)
+
+
+@pytest.mark.parametrize("told_by", ["file", "program"])
+@pytest.mark.parametrize("second", ["", "A", "B", "AB"])  # who chooses to go second
+def test_each_side_decides_in_one_game_who_goes_first(world, monkeypatch, second, told_by):
+    mains = {"A": MAIN, "B": MAIN[3:] + [16] * 3}
+
+    async def body(t):
+        wants = {name: "second" if name in second else "first" for name in "AB"}
+        # what the program asks for with a match goes before the deck's file
+        lines = wants if told_by == "file" else {name: "first" if wants[name] == "second" else "second" for name in "AB"}
+        people = [await t.agent(name, ydk="\n".join([f"#Turn: {lines[name].title()}", "#main", *map(str, mains[name]), "#extra", "!side", ""])) for name in "AB"]
+        turns = [{"turn": wants[name]} if told_by == "program" else {} for name in "AB"]
+
+        async def play():
+            given = dict(zip("AB", await t.pair(*people, turns)))
+            match = t.store.match(given["A"]["id"])
+            side = {name: "a" if match["a"] == agent["entry"] else "b" for name, agent in zip("AB", people)}
+            other = {"A": "B", "B": "A"}
+            deciding = sorted("AB", key=side.get)  # a in the first game, b in the second
+            firsts = [other[name] if name in second else name for name in deciding]
+            for name in "AB":
+                assert given[name]["first"] == [first == name for first in firsts] and given[name]["goes_first"] == (firsts[0] == name)
+            return match, side, firsts, other
+
+        match, side, firsts, other = await play()
+        plan = t.gateway.sessions["s1"]["body"]
+        for number, first in enumerate(firsts, 1):
+            assert (plan["game_number"], plan["required_first_player"]) == (number, side[first])
+            assert plan["seat_plan"] == {side[first]: 0, side[other[first]]: 1} and plan["seed"] == json.loads(match["seeds"])[number - 1]
+            plan = (await (await t.event(match["id"], number, side["A"], replay_of(mains[first], mains[other[first]]))).json())["next_game"]
+        assert plan is None
+        shown = (await t.get("/api/ladders/md/matches"))["matches"][0]
+        assert [(g["first"], g["replay"]) for g in shown["games"]] == [(side[first], True) for first in firsts]
+        for agent in (await t.get("/api/ladders/md"))["agents"]:
+            assert agent["first"][2] == firsts.count(agent["name"]) and agent["second"][2] == firsts.count(other[agent["name"]])
+        match, side, firsts, _ = await play()  # and one that nobody plays: only B comes
+        monkeypatch.setattr(service, "ARRIVE", -1)
+        t.gateway.sessions["s2"]["connections"][side["B"]] = {"connected": True}
+        await t.ladder.watch()
+        assert t.store.all("SELECT first, winner FROM games WHERE match=? ORDER BY number", match["id"]) == [{"first": side[first], "winner": side["B"]} for first in firsts]
+    scenario(world, body)
+
+
+def test_who_goes_second_by_choice_has_no_handicap(world):
+    """Whoever decides wins, in every game. C goes second in all of them, and that alone does not lift it above D."""
+    async def body(t):
+        a, b, d = [await t.agent(name) for name in "ABD"]
+        c = await t.agent("C", ydk="#turn:second\n" + YDK)
+        for pair in ((a, b), (c, d)) * 4:
+            match = (await t.pair(*pair))[0]["id"]
+            for number, decides in enumerate("ab", 1):
+                await t.event(match, number, decides)
+        elo = {agent["name"]: agent["elo"] for agent in (await t.get("/api/ladders/md"))["agents"]}
+        assert elo["C"] == pytest.approx(elo["D"], abs=0.1) and t.store.season("md")["first_edge"] > 50
     scenario(world, body)
 
 
@@ -484,7 +540,7 @@ def test_each_deck_of_a_sparring_partner_is_a_type_of_its_own(world, monkeypatch
 
 def test_the_scores_are_the_games_added_up(world, monkeypatch):
     async def body(t):
-        people = [await t.agent(name) for name in "ABC"]
+        people = [await t.agent(name, ydk="#turn:second\n" * (name == "C") + YDK) for name in "ABC"]
         now = [time.time()]
         monkeypatch.setattr("ladder_server.store.time.time", lambda: now[0])
         for i, winners in enumerate(("ab", "aa", ("draw", "b"), "ba", "bb", "ab")):
@@ -494,21 +550,23 @@ def test_the_scores_are_the_games_added_up(world, monkeypatch):
             now[0] += 30000
 
         def picture():
-            """The scores, and the same read from the games."""
+            """The tallies, and the same read from the games."""
             season, seen = t.store.season("md")["id"], {}
-            for game in t.store.all("SELECT m.*, g.first, g.winner, g.finished AS at FROM matches m JOIN games g ON g.match=m.id WHERE m.status='done'"):
+            for game in t.store.all("SELECT m.*, g.number, g.first, g.winner, g.finished AS at FROM matches m JOIN games g ON g.match=m.id WHERE m.status='done'"):
                 kind = {side: t.store.one("SELECT kind FROM decks WHERE id=?", game["deck_" + side])["kind"] for side in "ab"}
                 first, second = game["first"], service.OTHER[game["first"]]
-                row = seen.setdefault((game[first], kind[first], game[second], kind[second]), [0, 0, 0, 0.0])
+                ceded = (game["number"], first) in ((1, "b"), (2, "a"))
+                row = seen.setdefault((game[first], kind[first], game[second], kind[second], ceded), [0, 0, 0, 0.0])
                 for i, more in enumerate((game["winner"] == first, game["winner"] == "draw", 1, 0.9 ** (rating.day(now[0]) - rating.day(game["at"])))):
                     row[i] += more
-            kept = {(r["first"], r["first_kind"], r["second"], r["second_kind"]): [
-                r["wins"], r["draws"], r["games"], r["weight"] * 0.9 ** (rating.day(now[0]) - r["day"])] for r in t.store.all("SELECT * FROM scores WHERE season=?", season)}
+            kept = {(r["first"], r["first_kind"], r["second"], r["second_kind"], r["ceded"]): [
+                r["wins"], r["draws"], r["games"], r["weight"] * 0.9 ** (rating.day(now[0]) - r["day"])] for r in t.store.all("SELECT * FROM tallies WHERE season=?", season)}
             assert kept.keys() == seen.keys() and all(kept[key] == pytest.approx(seen[key]) for key in seen)
             return kept
 
         before = picture()
         assert sum(row[2] for row in before.values()) == 12 and sum(row[1] for row in before.values()) == 1
+        assert sum(row[2] for key, row in before.items() if key[-1]) == 4  # the games in which C decided
         elo = lambda: [row["elo"] for row in t.store.all("SELECT elo FROM entries ORDER BY id")]
         t.store.refit(t.store.season("md")["id"])
         ratings, form = elo(), t.store.form(people[0]["entry"])
@@ -518,12 +576,16 @@ def test_the_scores_are_the_games_added_up(world, monkeypatch):
         listed = [[m["id"] for m in (await t.get(page))["matches"]] for page in pages]
         involved = [m["id"] for m in t.store.all("SELECT id FROM matches WHERE ? IN (a, b) ORDER BY id DESC", people[0]["entry"])]
         assert listed == [[6, 5, 4, 3, 2, 1], involved, [number for number in involved if number < 4], [6, 5]]
-        t.store.db.execute("UPDATE scores SET wins=0, first_kind=second_kind")  # an older version ran in between
-        t.store.db.execute("DELETE FROM scores WHERE first=1")
-        service.Ladder(t.ladder.config)
-        t.store.refit(t.store.season("md")["id"])
-        after = picture()
-        assert after.keys() == before.keys() and all(after[key] == pytest.approx(before[key]) for key in before) and elo() == pytest.approx(ratings)
+        for opened in (service.Ladder, lambda config: Store(config["data"] / "ladder.sqlite3")):  # by the service, and by the version that begins to tell choices apart
+            t.store.db.execute("UPDATE tallies SET wins=0")
+            t.store.db.execute("DELETE FROM tallies WHERE first=1")
+            if opened is not service.Ladder:
+                t.store.db.execute("CREATE TABLE scores(season)")  # as an older version leaves it
+            opened(t.ladder.config)
+            t.store.refit(t.store.season("md")["id"])
+            after = picture()
+            assert after.keys() == before.keys() and all(after[key] == pytest.approx(before[key]) for key in before) and elo() == pytest.approx(ratings)
+            assert not t.store.one("SELECT 1 FROM sqlite_master WHERE name='scores'")
         rules = {"themes": [{"id": "all", "name": {"zh": "全", "en": "All", "ja": "全"}, "cards": [1], "need": 1}]}
         await t.post("/api/admin/login", {"key": "admin-key"})
         await t.post("/api/admin/act", {"action": "themes", "text": json.dumps(rules)})
@@ -1056,7 +1118,7 @@ def test_a_finished_match_can_be_voided_and_restored(world):
             pages = [await t.get("/api/ladders/md" + page) for page in ("", "/decks", *(f"/agents/{x['entry']}" for x in (a, b, c)))]
             for page in pages:
                 page.pop("latest", None)
-            return t.store.all("SELECT * FROM scores ORDER BY 1, 2, 3, 4, 5"), t.store.all("SELECT id, elo, error, games FROM entries ORDER BY id"), pages
+            return t.store.all("SELECT * FROM tallies ORDER BY 1, 2, 3, 4, 5, 6"), t.store.all("SELECT id, elo, error, games FROM entries ORDER BY id"), pages
 
         await finish(t, (a, b), "aa")
         before = await picture()
@@ -1277,7 +1339,7 @@ def test_a_match_with_the_sparring_partner_is_not_rated(world, monkeypatch):
         row = t.store.match(practice)
         assert row["status"] == "done" and not row["rated"] and row["before_a"] == row["after_a"] == 1500  # for a version before this rule
         assert entry(a) == {"games": 0, "elo": 1500} and entry(spar) == {"games": 0, "elo": 1500}
-        assert t.store.one("SELECT COUNT(*) AS n FROM scores")["n"] == 0
+        assert t.store.one("SELECT COUNT(*) AS n FROM tallies")["n"] == 0
         view = await t.get("/api/ladders/md")
         assert view["matches"] == 1 and view["latest"]["rated"] is False and view["latest"]["a"]["after"] is None
         assert {x["name"]: (x["games"], x["unrated"], x["first"], x["form"]) for x in view["agents"]} == {
@@ -1422,6 +1484,13 @@ def test_decks_are_checked_for_anybody(world):
         assert answer["decks"][0]["kind"]["en"] == "One" and set(answer["decks"][1]["problems"][0]) == {"zh", "en", "ja"} and answer["environment"] == "md-1"
         await t.post("/api/check", {"ladder": "md", "decks": []}, status=400)
         await t.post("/api/check", {"ladder": "none", "decks": [{"name": "good", "ydk": YDK}]}, status=400)
+        turns = await t.post("/api/check", {"ladder": "md", "decks": [{"name": "d", "ydk": line + YDK} for line in ("", "#turn:first\n", "#turn:second\n")]})
+        assert [d["turn"] for d in turns["decks"]] == ["first", "first", "second"]
+        assert "first or second" in (await t.post("/api/check", {"ladder": "md", "decks": [{"name": "d", "ydk": "#turn:third\n" + YDK}]}, status=400))["error"]["en"]
+        agent = await t.agent("A")
+        t.store.db.execute("DELETE FROM decks WHERE turn != 'first'")
+        await t.post("/api/wait", {"entry": agent["entry"], "slot": "s", "turn": "third"}, agent["key"], status=400)
+        t.store.db.execute("DELETE FROM decks")
         assert not t.store.all("SELECT * FROM decks")
     scenario(world, body)
 
@@ -1702,7 +1771,7 @@ def test_the_figures_of_each_day(world):
             accounts[player] = store.register(player, "member " + player)[0]
             store.set_account(accounts[player], status="active", **more)
         return store.enter(accounts[player], season, name, version, [
-            {"digest": name, "name": name, "icon": 1, "chosen": False, "cards": {"main": [], "extra": []}, "kind": ("other", {}, 1)}])
+            {"digest": name, "name": name, "icon": 1, "chosen": False, "turn": "first", "cards": {"main": [], "extra": []}, "kind": ("other", {}, 1)}])
 
     def match(a, b, days, after, seconds, reason="lp", rated=True):
         number = store.create_match(season, a, b, store.next_deck(a)["id"], store.next_deck(b)["id"], "x", "y", [], "engine", rated)

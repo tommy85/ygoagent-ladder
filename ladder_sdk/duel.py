@@ -30,7 +30,7 @@ def keep_alive(sock):
 
 class Agent:
     """The participant's module. It has choose(state), which picks from a list, or open_seat(info), which reads the
-    raw messages instead; new_game(info), game_over(result) and pick_deck(names) are optional."""
+    raw messages instead; new_game(info), game_over(result), pick_deck(names) and pick_turn(name) are optional."""
 
     name = "agent"
 
@@ -77,6 +77,11 @@ class Agent:
             end(result.as_dict())
 
 
+def order(assignment):
+    """Whether this side goes first, game by game. A server before 1.8 tells it of game 1 only; there the sides took turns."""
+    return assignment.get("first") or [assignment["goes_first"], not assignment["goes_first"]]
+
+
 class Match:
     """Two games on one connection. The server starts the second game by itself."""
 
@@ -89,10 +94,8 @@ class Match:
         self.client = self._fresh()
 
     def _fresh(self):
-        number = self.played + 1
         deck = self.assignment["deck"]
-        info = {"match": self.assignment["id"], "game": number, "deck": deck["name"],
-                "goes_first": self.assignment["goes_first"] == (number == 1)}
+        info = {"match": self.assignment["id"], "game": self.played + 1, "deck": deck["name"], "goes_first": order(self.assignment)[self.played]}
         agent = Agent(self.module, info)
         name = "".join(c if ord(c) <= 0xFFFF else "?" for c in self.name)  # the protocol has 16 bits for a character
         client = NetDuelClient(

@@ -23,7 +23,7 @@ def receive(self, op, payload):
         if getattr(self, "taped", 0) != number and payload[0] == duel.C.MSG_START:
             self.taped = number
             deck = self.assignment["deck"]
-            self.tape = {"goes_first": self.assignment["goes_first"] == (number == 1),
+            self.tape = {"goes_first": duel.order(self.assignment)[self.played],
                          "deck": {section: deck[section] for section in ("main", "extra", "side")}, "messages": []}
         if getattr(self, "taped", 0) == number:
             self.tape["messages"].append(bytes(payload).hex())

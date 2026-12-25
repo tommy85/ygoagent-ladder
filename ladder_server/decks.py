@@ -97,6 +97,19 @@ def parse_ydk(text):
     return deck
 
 
+def turn(choice):
+    """What a participant chose for the game in which it decides who goes first."""
+    if choice not in ("first", "second"):
+        raise Refused("先后手只能选 first（先攻）或 second（后攻）", "the turn order is first or second", "先攻後攻は first（先攻）か second（後攻）で指定してください")
+    return choice
+
+
+def turn_of(text):
+    """The choice that goes with a deck: the #turn: line of its file, else to go first."""
+    lines = (line.partition(":") for line in text.lower().splitlines())
+    return next((turn(value.strip()) for name, _, value in lines if name.strip(" \t\ufeff") == "#turn"), "first")
+
+
 def check(deck, environment, cards):
     """Every problem that keeps the deck out of the environment, as (Chinese, English, Japanese) texts."""
     problems = []

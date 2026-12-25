@@ -7,18 +7,18 @@ import pytest
 from ladder_server import rating
 
 
-def play(rng, combinations, strength, count, first_edge=80):
+def play(rng, combinations, strength, count, edge=80):
     totals = {}
     for _ in range(count):
-        first, second = rng.sample(range(len(combinations)), 2)
-        p = 1 / (1 + 10 ** (-(strength(*combinations[first]) - strength(*combinations[second]) + first_edge) / 400))
-        row = totals.setdefault((first, second), [0, 0])
+        chooser, other = rng.sample(range(len(combinations)), 2)
+        p = 1 / (1 + 10 ** (-(strength(*combinations[chooser]) - strength(*combinations[other]) + edge) / 400))
+        row = totals.setdefault((chooser, other), [0, 0])
         row[0] += rng.random() < p
         row[1] += 1
     return totals
 
 
-def test_fit_separates_agents_from_decks_and_from_going_first():
+def test_fit_separates_agents_from_decks_and_from_the_choice_of_the_turn():
     rng = random.Random(1)
     agents, decks = [150, 40, -60, -130], [120, 0, -120]
     combinations = [(a, d) for a in range(4) for d in range(3) if (a + d) % 4 != 3]
@@ -30,7 +30,7 @@ def test_fit_separates_agents_from_decks_and_from_going_first():
             assert abs(elo - 1500 - value) < min(45, 3 * error)
     for (elo, error), (a, d) in zip(fit.combinations, combinations):
         assert abs(elo - 1500 - agents[a] - decks[d]) < 25
-    assert fit.first == pytest.approx(80, abs=10)
+    assert fit.choice == pytest.approx(80, abs=10)
 
 
 def test_a_strong_deck_does_not_lift_its_pilot():
