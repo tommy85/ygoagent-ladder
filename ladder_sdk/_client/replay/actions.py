@@ -160,9 +160,9 @@ class MultiSelect:
     defaults to one per card; weighted tribute prompts use each card's
     ``release_param``. A synthetic ``finish`` action appears once the selected
     weight reaches ``min``. ``mode`` 1 covers
-    ``MSG_SELECT_SUM``: only the cards that start a still-viable combination
-    are offered and the selection ends by itself when a combination runs out,
-    so there is no ``finish`` action.
+    ``MSG_SELECT_SUM``: ``sums`` says which cards may follow those picked, and
+    the selection ends by itself once these are enough, so there is no
+    ``finish`` action.
     """
 
     min: int
@@ -170,7 +170,7 @@ class MultiSelect:
     must: int = 0
     specs: list[str] = field(default_factory=list)
     mode: int = 0
-    combs: list[list[int]] = field(default_factory=list)
+    sums: object = None  # netduel.actions.SumPicks
     weights: list[int] = field(default_factory=list)
 
     idx: int = 0
@@ -187,8 +187,6 @@ class MultiSelect:
             raise ValueError(
                 f"weights has {len(self.weights)} rows for {len(self.specs)} specs"
             )
-        if self.mode != 0:
-            self.combs = [list(c) for c in self.combs]
 
     def _selected_weight(self) -> int:
         return sum(self.weights[index] for index in self.r_idxs)
@@ -226,13 +224,11 @@ class MultiSelect:
             if self._selected_weight() >= self.min:
                 opts.append(None)
             return opts
-        firsts = sorted({c[0] for c in self.combs if c})
-        opts: list[str | None] = [self.specs[i] for i in firsts]
-        if any(not c for c in self.combs):
-            # an empty combination means the must-select cards already reach
-            # the target on their own, so "select nothing more" is a legal
-            # answer; it can only be present before the first pick, because
-            # _step_mode1 finishes the moment a combination runs out
+        opts: list[str | None] = [self.specs[i] for i in self.sums.following(self.r_idxs)]
+        if not self.r_idxs and self.sums.complete([]):
+            # the must-select cards already reach the target on their own, so
+            # "select nothing more" is a legal answer; after a pick that is
+            # enough the selection is over, see _step_mode1
             opts.append(None)
         return opts
 
@@ -244,8 +240,8 @@ class MultiSelect:
         spec = opts[option]
         if self.mode == 0:
             self._step_mode0(spec)
-        else:
-            self._step_mode1(spec)
+        else:  # by the index: cards under two monsters may have the same spec
+            self._step_mode1(None if spec is None else self.sums.following(self.r_idxs)[option])
 
     def _step_mode0(self, spec: str | None) -> None:
         if spec is not None:
@@ -264,24 +260,14 @@ class MultiSelect:
             if spec is not None:
                 del self.spec2idx[spec]
 
-    def _step_mode1(self, spec: str | None) -> None:
-        if spec is None:
-            self.done = True
-            self.response = encode_selection(self.r_idxs, self.must)
-            return
-        idx = self.spec2idx[spec]
-        self.r_idxs.append(idx)
-        rest: list[list[int]] = []
-        for comb in self.combs:
-            if comb and comb[0] == idx:
-                comb = comb[1:]
-                if not comb:
-                    self.done = True
-                    self.response = encode_selection(self.r_idxs, self.must)
-                    return
-                rest.append(comb)
-        self.idx += 1
-        self.combs = rest
+    def _step_mode1(self, index: int | None) -> None:
+        if index is not None:
+            self.r_idxs.append(index)
+            if not self.sums.complete(self.r_idxs):
+                self.idx += 1
+                return
+        self.done = True
+        self.response = encode_selection(self.r_idxs, self.must)
 
 
 def decompose_selection(

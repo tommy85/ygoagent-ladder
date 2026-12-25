@@ -393,7 +393,7 @@ def read_cardlist_spec(
     return out
 
 
-# -- select_sum combination search (ygopro.h:92-134) ------------------------
+# -- select_sum --------------------------------------------------------------
 
 
 def get_sum_params(param: int) -> list[int]:
@@ -413,80 +413,67 @@ def get_sum_params(param: int) -> list[int]:
     return [value for value in (op1, op2) if value > 0]
 
 
-def _sum_to2(weights: list[list[int]], ind: list[int], i: int, r: int) -> bool:
-    if r <= 0:
-        return False
-    w = weights[ind[i]]
-    if not w:
-        # a card that can contribute nothing can never complete a sum
-        return False
-    if i == len(ind) - 1:
-        return r in w
-    if len(w) == 1:
-        return _sum_to2(weights, ind, i + 1, r - w[0])
-    return _sum_to2(weights, ind, i + 1, r - w[0]) or _sum_to2(
-        weights, ind, i + 1, r - w[1]
-    )
+class SumPicks:
+    """Which cards may still be picked at a ``MSG_SELECT_SUM`` prompt, and when those picked are enough.
 
+    Cards are picked in the order of their indices.  The combinations are never
+    listed: n cards have 2**n of them, which over the extra deck and a full
+    hand is minutes of work, and a million of those may fit.  All that matters
+    for the rest of a pick is where it goes on and a few numbers about the
+    cards so far (the state), and each such place is looked at once.
 
-def combinations_with_weight2(
-    weights: list[list[int]], r: int, mandatory: list[list[int]] = ()
-) -> list[list[int]]:
-    """Which subsets of ``weights`` complete a sum of exactly ``r``.
-
-    ``mandatory`` are the ``MSG_SELECT_SUM`` must-select cards.  They are part
-    of every candidate sum and, like the selectable ones, may contribute either
-    of their two values -- ``select_sum_check1`` in ``ygopro-core`` walks
-    must-select and selected cards through the same recursion.  Subtracting one
-    fixed value per must-select card instead pins it to its first option and
-    loses every line that needs the second.
-
-    The returned indices are into ``weights`` alone.  An empty list is a legal
-    answer when the must-select cards already reach ``r`` by themselves; it is
-    only offered when there are must-select cards, so callers with none keep
-    the old "at least one card" behaviour.
+    ``exact``: the picks and the must-select cards (``must``) reach the target
+    exactly, each giving one of its values, and ``low`` to ``high`` cards are
+    picked -- ``select_sum_check1`` in ``ygopro-core``.  Otherwise the target is
+    a least sum: some choice of values reaches it, and the smallest card cannot
+    be left out -- the core's ``mx < acc || sum - mn >= acc`` rejection test.
     """
-    from itertools import combinations
 
-    mandatory = list(mandatory)
-    pool = mandatory + list(weights)
-    base = list(range(len(mandatory)))
-    offset = len(mandatory)
-    n = len(weights)
-    results = []
-    if mandatory and _sum_to2(pool, base, 0, r):
-        results.append([])
-    for k in range(1, n + 1):
-        for comb in combinations(range(n), k):
-            ind = base + [offset + i for i in comb]
-            if _sum_to2(pool, ind, 0, r):
-                results.append(list(comb))
-    return results
+    def __init__(self, values: list[list[int]], target: int, must: list[list[int]] = (),
+                 exact: bool = True, low: int = 0, high: int = 255):
+        self.values, self.target, self.must = values, target, must
+        self.exact, self.low, self.high = exact, low, high
+        self.known: dict[tuple, bool] = {}
 
+    def _with(self, state: tuple, row: list[int]) -> list[tuple]:
+        """The states one more card leads to; none if nothing can come of it."""
+        if self.exact:  # the sum so far, and the number of cards picked
+            total, count = state
+            return [(total + value, count + 1) for value in row if total + value <= self.target and count < self.high]
+        if not row:
+            return []
+        low, high, least = state  # the least and the most the cards give, and the least that one of them gives
+        low, high, least = low + min(row), min(self.target, high + max(row)), min(least, min(row))
+        return [(low, high, least)] if low - least < self.target else []  # no further card lowers that difference
 
-def combinations_with_sum_limit(
-    weights: list[list[int]], r: int, mandatory: list[list[int]] = ()
-) -> list[list[int]]:
-    """Port ``select_with_sum_limit`` mode 1 (``max == 0``).
+    def _enough(self, state: tuple) -> bool:
+        if self.exact:
+            return state[0] == self.target and self.low <= state[1]
+        return state[1] == self.target
 
-    A set is legal when some choice of each card's value can reach ``r`` and
-    removing the smallest minimum contribution would fall below ``r``. This is
-    the core's exact ``mx < acc || sum - mn >= acc`` rejection test.
-    """
-    from itertools import combinations
+    def _leads(self, state: tuple, start: int) -> bool:
+        """Whether this is enough, or can become so with cards from ``start`` on."""
+        place = state, start
+        if place not in self.known:
+            self.known[place] = self._enough(state) or start < len(self.values) and (
+                any(self._leads(after, start + 1) for after in self._with(state, self.values[start]))
+                or self._leads(state, start + 1))
+        return self.known[place]
 
-    mandatory = list(mandatory)
-    out: list[list[int]] = []
-    for count in range(0, len(weights) + 1):
-        for comb in combinations(range(len(weights)), count):
-            rows = mandatory + [weights[index] for index in comb]
-            if not rows or any(not row for row in rows):
-                continue
-            minimums = [min(row) for row in rows]
-            maximum = sum(max(row) for row in rows)
-            if maximum >= r and sum(minimums) - min(minimums) < r:
-                out.append(list(comb))
-    return out
+    def _states(self, picked: list[int]) -> set[tuple]:
+        states = {(0, -len(self.must)) if self.exact else (0, 0, float("inf"))}  # the must-select cards are no picks
+        for row in [*self.must, *(self.values[index] for index in picked)]:
+            states = {after for state in states for after in self._with(state, row)}
+        return states
+
+    def complete(self, picked: list[int]) -> bool:
+        return bool(picked or self.must) and any(map(self._enough, self._states(picked)))
+
+    def following(self, picked: list[int]) -> list[int]:
+        """The cards that may be picked next: behind the last one, and some way leads on to a complete pick."""
+        states = self._states(picked)
+        return [index for index in range(picked[-1] + 1 if picked else 0, len(self.values))
+                if any(self._leads(after, index + 1) for state in states for after in self._with(state, self.values[index]))]
 
 
 # -- announce card ----------------------------------------------------------
@@ -1207,24 +1194,10 @@ def parse_select(msg: int, payload: bytes, ctx: SelectContext) -> SelectResult:
             r.note_card(codes[-1], controller, loc, seq)
             specs.append(ls_to_spec(loc, seq, 0, controller != player))
         card_levels = [get_sum_params(p) for p in params]
-        if mode == 0:
-            combs = [
-                sorted(c)
-                for c in combinations_with_weight2(card_levels, val, must_levels)
-                # Core validates the response count against min/max in addition
-                # to the exact weighted sum. ``c`` contains optional cards only;
-                # the response encoder adds the mandatory count separately.
-                if min_ <= len(c) <= max_
-            ]
-        else:
-            combs = [
-                sorted(c)
-                for c in combinations_with_sum_limit(
-                    card_levels, val, must_levels
-                )
-            ]
+        # min and max are about an exact sum only. They count the optional cards: the response encoder adds the mandatory ones.
         ms = MultiSelect(
-            min=min_, max=max_, must=must_size, specs=specs, mode=1, combs=combs
+            min=min_, max=max_, must=must_size, specs=specs, mode=1,
+            sums=SumPicks(card_levels, val, must_levels, exact=mode == 0, low=min_, high=max_),
         )
         return SelectResult(
             msg,

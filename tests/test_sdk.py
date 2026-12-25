@@ -2,7 +2,9 @@ import gzip
 import http.client
 import http.server
 import io
+import itertools
 import json
+import random
 import signal
 import socket
 import sqlite3
@@ -17,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from ladder_sdk import __main__ as command, __version__, duel, lobby
+from ladder_sdk._client.netduel import actions
 from ladder_sdk.slots import claim
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -477,3 +480,61 @@ def test_check_tells_about_the_decks(monkeypatch, tmp_path, capsys):
         command.check(args)
     out = capsys.readouterr().out
     assert any(text in out for text in texts.values()) and out.count("10") >= 2
+
+
+def sum_prompt(values, target, must=(), mode=0, low=1, high=99):
+    """MSG_SELECT_SUM as the engine sends it; a card may have two values. Returns its selector."""
+    card = lambda number, row: struct.pack("<IBBBI", number, 0, duel.C.LOCATION_HAND, number, sum(value << 16 * i for i, value in enumerate(row)))
+    body = struct.pack("<BBIBBB", mode, 0, target, low, high, len(must)) + b"".join(card(100 + i, row) for i, row in enumerate(must))
+    body += bytes([len(values)]) + b"".join(card(i, row) for i, row in enumerate(values))
+    return actions.parse_select(duel.C.MSG_SELECT_SUM, body, actions.SelectContext()).selector
+
+
+def fitting(values, target, must, mode, low, high):
+    """Every set of cards that is an answer, found by trying all of them."""
+    for count in range(len(values) + 1):
+        for cards in itertools.combinations(range(len(values)), count):
+            rows = [*must, *(values[i] for i in cards)]
+            if not rows or not all(rows):
+                continue
+            least = [min(row) for row in rows]
+            if (low <= count <= high and any(sum(one) == target for one in itertools.product(*rows)) if mode == 0
+                    else sum(map(max, rows)) >= target > sum(least) - min(least)):
+                yield cards
+
+
+def test_a_sum_offers_the_cards_that_lead_to_an_answer():
+    rng, answers = random.Random(7), 0
+    for _ in range(1500):
+        row = lambda: [rng.randint(1, 6) for _ in range(rng.choice((0, 1, 1, 1, 1, 2, 2)))]
+        values, must = [row() for _ in range(rng.randint(0, 7))], [row() for _ in range(rng.choice((0, 0, 1, 2)))]
+        prompt = values, rng.randint(0, 14), must, rng.choice((0, 0, 1)), rng.choice((0, 1, 1, 2)), rng.choice((1, 3, 99))
+        good = set(fitting(*prompt))
+        open_picks = [()]
+        while open_picks:  # every way to pick
+            picked = open_picks.pop()
+            selector = sum_prompt(*prompt)
+            for card in picked:
+                response = selector.choose([action.code for action in selector.options()].index(card))
+            if picked and picked in good:
+                assert response == bytes([len(must) + len(picked)] + [0] * len(must) + list(picked))
+                answers += 1
+                continue
+            assert not picked or response is None
+            options = selector.options()
+            wanted = sorted({one[len(picked)] for one in good if one[:len(picked)] == picked and one != picked})
+            assert [action.code for action in options if not action.finish] == wanted
+            assert [action.finish for action in options] == [False] * len(wanted) + [True] * (picked == () and () in good)
+            open_picks += [(*picked, card) for card in wanted]
+    assert answers > 1000
+
+
+def test_a_sum_over_many_cards_is_found_at_once():
+    """械刀婪魔皇断: a card of the hand gives 6, one of the extra deck 1. Trying every combination of these 25 cards took over a minute."""
+    selector, picked, response = sum_prompt([[6]] * 10 + [[1]] * 15, 30), [], None
+    while response is None:
+        options = selector.options()
+        picked.append(options[-1 if len(picked) % 2 else 0].code)
+        response = selector.choose(len(options) - 1 if len(picked) % 2 == 0 else 0)
+    assert response == bytes([len(picked), *picked]) and sum(6 if card < 10 else 1 for card in picked) == 30
+    assert len(selector.ms.sums.known) < 5000
