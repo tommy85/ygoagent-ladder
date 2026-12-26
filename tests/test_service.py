@@ -1241,49 +1241,31 @@ def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_boar
         await beats(a, b)  # the next rated match it finishes brings it back
         assert [x["name"] for x in (await board())["agents"]] == ["A", "B", "C"] and (await t.get(f"/api/ladders/md/agents/{a['entry']}"))["rank"] == 1
         await act(400, action="off-board", entry=999)
-        # who has finished no rated match for some days holds no rank either, and is told below the board
-        assert (await board())["idle"] == {"days": service.IDLE // 86400, "count": 0, "agents": []}
-        ended = t.store.one("SELECT last FROM entries WHERE id=?", b["entry"])["last"]
-        assert ended == t.store.one("SELECT MAX(finished) AS n FROM matches")["n"]
-        t.store.db.execute("UPDATE matches SET finished=finished-? WHERE a IN (?1, ?2) AND b IN (?1, ?2)".replace("?1", str(a["entry"])).replace("?2", str(b["entry"])), (service.IDLE + 60,))
-        t.store.count_again()  # as at the start of the service: read again from the matches
-        seen = await board()
-        assert [x["name"] for x in seen["agents"]] == ["A", "C"] and seen["idle"]["count"] == 1 and [x["name"] for x in seen["idle"]["agents"]] == ["B"]
+        # who stops playing stays, with its rank, however long ago that was; who has not played yet comes with its first match
+        await t.agent("D")
+        t.store.db.execute("UPDATE matches SET finished=finished-90*86400")
+        t.store.db.execute("UPDATE tallies SET day=day-90")
+        t.store.refit(t.store.season("md")["id"])
+        t.ladder.tables.clear()
+        assert [(x["name"], x["placed"]) for x in (await board())["agents"]] == [("A", True), ("B", True), ("C", False)]
+        assert [(await t.get(f"/api/ladders/md/agents/{x['entry']}"))["rank"] for x in (a, b, c)] == [1, 2, None]
+        assert {x["agent"]["name"] for x in (await t.get("/api/ladders/md/decks"))["ranks"]} == {"A", "B", "C"}
         await act(action="off-board", entry=c["entry"])
-        await t.agent("D")  # has played nothing
         seen = await board()
-        assert [x["name"] for x in seen["agents"] if x["games"]] == ["A"]
-        assert sorted((x["id"], x["name"]) for x in seen["met"]) == sorted((x["entry"], x["name"]) for x in (a, b, c))  # their matches can still be picked out
+        assert [x["name"] for x in seen["agents"]] == ["A", "B"]
+        assert sorted((x["id"], x["name"]) for x in seen["met"]) == sorted((x["entry"], x["name"]) for x in (a, b, c))  # its matches can still be picked out
         await act(action="on-board", entry=c["entry"])
-        page = await t.get(f"/api/ladders/md/agents/{b['entry']}")
-        assert page["idle"] == service.IDLE // 86400 and page["rank"] is None and not page["off"] and page["games"] == 6
-        assert not (await t.get(f"/api/ladders/md/agents/{a['entry']}"))["idle"]  # a played c since
-        assert {x["agent"]["name"] for x in (await t.get("/api/ladders/md/decks"))["ranks"]} == {"A", "C"}
-        last = (await t.pair(b, c))[0]["id"]
-        for number in (1, 2):
-            await t.event(last, number, "a", GOOD)
-        assert {x["name"] for x in (await board())["agents"]} == {"A", "B", "C"} and not (await board())["idle"]["count"]
-        await act(action="void", id=last)  # without that match, it is where it was
-        assert {x["name"] for x in (await board())["agents"]} == {"A", "C"} and (await board())["idle"]["count"] == 1
-        await act(action="restore", id=last)
-        assert {x["name"] for x in (await board())["agents"]} == {"A", "B", "C"}
         t.store.close_season("md")
         await t.ladder.seasons()
         await act(400, action="off-board", entry=a["entry"])  # a season that is over stays as it ended
-        t.store.db.execute("UPDATE seasons SET closed=closed+?", (10 * service.IDLE,))
-        t.ladder.tables.clear()
-        assert [x["name"] for x in (await board())["agents"]] == []  # by the day it ended, not by today
-        t.store.db.execute("UPDATE seasons SET closed=closed-?", (10 * service.IDLE,))
-        t.ladder.tables.clear()
-        assert {x["name"] for x in (await board())["agents"]} == {"A", "B", "C"}
     scenario(world, body)
-    # a database from before this rule learns from its matches when each agent played last, in a season that is over too
+    # a database from before this, and one with the column of a rule that is gone
     path, store = world
-    before = store.all("SELECT id, last, off FROM entries ORDER BY id")
-    assert [bool(row["last"]) for row in before] == [True, True, True, False]  # D has played nothing
-    for column in ("last", "off"):
-        store.db.execute(f"ALTER TABLE entries DROP COLUMN {column}")
-    assert Store(path / "data/ladder.sqlite3").all("SELECT id, last, off FROM entries ORDER BY id") == [row | {"off": None} for row in before]
+    before = store.all("SELECT id, elo, games, off FROM entries ORDER BY id")
+    store.db.execute("ALTER TABLE entries DROP COLUMN off")
+    store.db.execute("ALTER TABLE entries ADD COLUMN last REAL")
+    after = Store(path / "data/ladder.sqlite3")
+    assert after.all("SELECT id, elo, games, off FROM entries ORDER BY id") == before and {row["off"] for row in before} == {None}
 
 
 def test_the_queue_and_the_sparring_partner(world, monkeypatch):
@@ -1345,11 +1327,6 @@ def test_a_match_with_the_sparring_partner_is_not_rated(world, monkeypatch):
         assert view["matches"] == 1 and view["latest"]["rated"] is False and view["latest"]["a"]["after"] is None
         assert {x["name"]: (x["games"], x["unrated"], x["first"], x["form"]) for x in view["agents"]} == {
             "A": (0, 2, [0, 0, 0], []), "Bot": (0, 2, [0, 0, 0], [])}  # B has not played; both are shown though no game of theirs counts
-        t.store.db.execute("UPDATE entries SET created=created-? WHERE id=?", (service.IDLE + 60, a["entry"]))
-        t.ladder.tables.clear()  # but not for good: some days after it came, such an agent is listed while it is online
-        assert [x["name"] for x in (await t.get("/api/ladders/md"))["agents"]] == ["Bot"]
-        t.store.db.execute("UPDATE entries SET created=created+? WHERE id=?", (service.IDLE + 60, a["entry"]))
-        t.ladder.tables.clear()
         mine = await page(a)
         assert (mine["games"], mine["unrated"], mine["rank"], mine["history"], mine["decks"], mine["opponents"]) == (0, 2, None, [], [], [])
         assert [m["id"] for m in mine["recent"]] == [practice] and (await t.get("/api/ladders/md/decks")) == {"decks": [], "ranks": []}
