@@ -505,13 +505,14 @@ class Store:
 
     # reading
 
-    def results(self, season):
-        """{(entry, deck type): {first: [wins, draws, games], second: ...}}, for the agents of a season."""
+    def results(self, season, entries=None):
+        """{(entry, deck type): {first: [wins, draws, games], second: ...}}, for the agents of a season or for some of them."""
         out = {}
         for side in ("first", "second"):
             wins = "wins" if side == "first" else "games-wins-draws"
+            some, values = ("", ()) if entries is None else (f"AND {side} IN (SELECT value FROM json_each(?))", (json.dumps(entries),))
             for row in self.all(f"SELECT {side} AS entry, {side}_kind AS kind, SUM({wins}) AS wins, SUM(draws) AS draws, SUM(games) AS games "
-                                "FROM tallies WHERE season=? GROUP BY 1, 2", season):
+                                f"FROM tallies WHERE season=? {some} GROUP BY 1, 2", season, *values):
                 out.setdefault((row["entry"], row["kind"]), {"first": [0, 0, 0], "second": [0, 0, 0]})[side] = [row["wins"], row["draws"], row["games"]]
         return out
 

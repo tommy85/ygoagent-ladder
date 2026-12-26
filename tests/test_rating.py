@@ -78,7 +78,7 @@ def test_whoever_comes_moves_nobody_that_is_placed():
     assert [elo for elo, _ in again] == pytest.approx(held)
     # one that plays by far the most and changes does not drag the others: it counts with 300 games, as they do
     busy, sure = {(a, b): [0.0, 0.0] for a in range(3) for b in range(3) if a != b}, lambda gap, n: [n / (1 + 10 ** (-(gap + 80) / 400)), n]
-    for one, first in ((0, 0), (200, 0)):
+    for one in (0, 200):
         for (a, b) in busy:
             busy[a, b] = sure((one if a == 0 else 0) - (one if b == 0 else 0), 3000 if 0 in (a, b) else 300)
         if not one:

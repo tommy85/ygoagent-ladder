@@ -81,6 +81,12 @@ def whole(text):
     return int(text) if re.fullmatch("[0-9]{1,18}", text) else None
 
 
+def added(results):
+    """The sum of the results with several decks: {first: [wins, draws, games], second: ...}."""
+    results = list(results)
+    return {side: [sum(result[side][i] for result in results) for i in range(3)] for side in ("first", "second")}
+
+
 def seat_names(names):
     """The two names for the duel. The engine takes what follows ":" or "$" for something else, knows no characters
     beyond 16 bits, and turns away a second player of the same name."""
@@ -884,6 +890,16 @@ class Ladder:
         return self.store.all("SELECT e.id, e.elo, e.error, e.games, e.off, g.name, g.version, c.name AS player, c.sparring FROM entries e "
                               f"JOIN agents g ON g.id=e.agent JOIN accounts c ON c.id=g.account WHERE {where}", *values)
 
+    def online(self):
+        """The entries that wait or play now, on both ladders."""
+        return {entry["id"] for entry, *_ in self.waiting.values()} | {match[side] for match in self.store.playing() for side in "ab"}
+
+    def listed(self, season, begun, rest, *values):
+        """The entries on the board: who has a rated game, and who is in begun, that is waits, plays or has played the
+        sparring partner; the others have not played yet. Whom the administrator took off the board is not listed."""
+        return self.entries("e.season=? AND e.off IS NULL AND (e.games OR e.id IN (SELECT value FROM json_each(?))) " + rest,
+                            season["id"], json.dumps(list(begun)), *values)
+
     def people(self, ids):
         return {row["id"]: {key: row[key] for key in ("id", "name", "version", "player", "sparring")}
                 for row in self.entries("e.id IN (SELECT value FROM json_each(?))", json.dumps(list(ids)))}
@@ -942,22 +958,17 @@ class Ladder:
         for (entry, kind), result in self.store.results(season["id"]).items():
             results.setdefault(entry, {})[kind] = result
         total, latest = self.store.matches(season["id"], limit=1)
-        waiting = {entry["id"] for entry, *_ in self.waiting.values()}
-        playing = [m for m in self.store.playing() if m["season"] == season["id"]]
-        busy = {m[side] for m in playing for side in "ab"}
-        agents, unrated = [], self.store.unrated(season["id"])
+        playing = sum(match["season"] == season["id"] for match in self.store.playing())
+        agents, online, unrated = [], self.online(), self.store.unrated(season["id"])
         # those with a rank first: who is still being placed has an Elo of a few games, which may be the highest. Who has no
-        # rated game has no Elo to stand by. Who stops playing stays, and the decay takes its lead from it in the end; whom
-        # the administrator took off the board is not listed
-        for row in self.entries("e.season=? AND e.off IS NULL ORDER BY e.games=0, e.games<?, e.elo DESC, e.id", season["id"], PLACED):
-            if not row["games"] and row["id"] not in waiting | busy and row["id"] not in unrated:  # it has not played yet
-                continue
+        # rated game has no Elo to stand by. Who stops playing stays, and the decay takes its lead from it in the end
+        for row in self.listed(season, online | unrated.keys(), "ORDER BY e.games=0, e.games<?, e.elo DESC, e.id", PLACED):
             played = results.get(row["id"], {})
             count = lambda deck: played[deck["kind"]]["first"][2] + played[deck["kind"]]["second"][2] if deck["kind"] in played else 0
             used = sorted(self.store.all("SELECT MAX(id) AS id, kind FROM decks WHERE entry=? GROUP BY kind", row["id"]),
                           key=lambda deck: (-count(deck), -deck["id"]))[:5]
-            agents.append({**self.agent_view(row), **{side: [sum(result[side][i] for result in played.values()) for i in range(3)] for side in ("first", "second")},
-                           "placed": row["games"] >= PLACED, "online": row["id"] in waiting | busy, "unrated": unrated.get(row["id"], 0),
+            agents.append({**self.agent_view(row), **added(played.values()),
+                           "placed": row["games"] >= PLACED, "online": row["id"] in online, "unrated": unrated.get(row["id"], 0),
                            "form": self.store.form(row["id"]), "decks": [deck["id"] for deck in used]})
         # whose matches the match list has, for its filter: also those that are not on the board now
         met = [{key: row[key] for key in ("id", "name", "version")} for row in
@@ -967,9 +978,8 @@ class Ladder:
             agent["decks"] = [icons[number] for number in agent["decks"]]
         return {
             "list": environment.effective, "season": season["number"], "status": season["status"],
-            "ends": season["ends"], "engine": self.engine, "matches": total, "playing": len(playing), "first_edge": round(season["first_edge"], 1),
+            "ends": season["ends"], "engine": self.engine, "matches": total, "playing": playing, "first_edge": round(season["first_edge"], 1),
             "decay": season["decay"], "agents": agents, "limits": {"key": pairing.PER_KEY, "agent": pairing.PER_AGENT},
-            "idle": {"days": 3, "count": 0, "agents": []},  # a page that was opened before this was dropped still reads it; to go with the next version
             "latest": self.match_views(latest)[0] if latest else None, "met": met,
             "decks": [[kind["kind"], kind["name"]] for kind in kinds.values()]}
 
@@ -1016,8 +1026,11 @@ class Ladder:
         self.visit(request)
         own, opponents = self.store.breakdown(season["id"], number)
         people = self.people(opponents)
-        better = self.store.one("SELECT COUNT(*) AS n FROM entries WHERE season=? AND games>=? AND (elo, -id)>(?, ?) AND off IS NULL",  # in the order of the board
-                                season["id"], PLACED, row["elo"], -number)["n"]
+        ranks = {one["id"]: place for place, one in enumerate(self.store.all(
+            "SELECT id FROM entries WHERE season=? AND games>=? AND off IS NULL ORDER BY elo DESC, id", season["id"], PLACED), 1)}  # as on the board
+        unrated = self.store.unrated(season["id"])
+        versions = self.listed(season, self.online() | unrated.keys(), "AND g.name=? ORDER BY e.id DESC", row["name"])
+        results = self.store.results(season["id"], [one["id"] for one in versions])
         _, recent = self.store.matches(season["id"], number, limit=10)
         history = self.store.history(number)
         step = max(1, len(history) // 400)
@@ -1028,8 +1041,10 @@ class Ladder:
                      for row in self.store.all("SELECT * FROM entry_ratings WHERE entry=?", number)}
         played = lambda item: -(item[1]["first"][2] + item[1]["second"][2])
         return web.json_response({
-            **self.agent_view(row), "rank": better + 1 if row["games"] >= PLACED and not row["off"] else None, "off": bool(row["off"]), "history": points,
-            "unrated": self.store.unrated(season["id"], number).get(number, 0),
+            **self.agent_view(row), "rank": ranks.get(number), "off": bool(row["off"]), "history": points,
+            "unrated": unrated.get(number, 0),
+            "versions": [{**self.agent_view(one), "rank": ranks.get(one["id"]), **added(result for (entry, _), result in results.items() if entry == one["id"])}
+                         for one in versions],  # of the same name, the latest first
             "decks": [{"deck": kinds[k], **strengths[k], **v} for k, v in sorted(own.items(), key=played)],
             "opponents": [{"agent": people[k], **v} for k, v in sorted(opponents.items(), key=played)],
             "recent": self.match_views(recent)})

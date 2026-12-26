@@ -1273,6 +1273,38 @@ def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_boar
     assert after.all("SELECT id, elo, games, off FROM entries ORDER BY id") == before and {row["off"] for row in before} == {None}
 
 
+def test_the_page_of_an_agent_sets_its_versions_side_by_side(world, monkeypatch):
+    monkeypatch.setattr(service, "PLACED", 4)
+
+    async def body(t):
+        one, b = await t.agent("A"), await t.agent("B")
+
+        async def enter(name, version):
+            entered = await t.post("/api/enter", {"ladder": "md", "agent": name, "version": version, "decks": [{"name": "deck", "ydk": YDK}]}, one["key"])
+            return {**one, "entry": entered["entry"], "deck": entered["decks"][0]["digest"]}
+
+        async def versions(agent):
+            return (await t.get(f"/api/ladders/md/agents/{agent['entry']}"))["versions"]
+
+        two, other = await enter("a", "2"), await enter("A too", "1")  # in capitals or not, it is one name
+        for winners in ("ab", "aa"):
+            await finish(t, (one, b), winners)
+        assert [x["version"] for x in await versions(one)] == ["1"]  # the second has not played yet
+        await finish(t, (two, b), "ba")
+        await finish(t, (other, b), "bb")
+        board = (await t.get("/api/ladders/md"))["agents"]
+        shown = {x["id"]: {**{key: x[key] for key in ("id", "version", "elo", "error", "games", "first", "second")},
+                           "rank": place if x["placed"] else None} for place, x in enumerate(board, 1)}
+        for agent in (one, two):  # the same on either page, and as on the board: each version has its own games only
+            assert [{key: x[key] for key in shown[x["id"]]} for x in await versions(agent)] == [shown[two["entry"]], shown[one["entry"]]]
+        assert [(x["games"], x["rank"] is None) for x in await versions(one)] == [(2, True), (4, False)]
+        await t.pair(await enter("A", "3"), b)
+        assert [(x["version"], x["games"], x["rank"]) for x in await versions(one)][0] == ("3", 0, None)  # it plays its first match
+        t.store.set_off(two["entry"], True)
+        assert [x["version"] for x in await versions(one)] == [x["version"] for x in await versions(two)] == ["3", "1"]
+    scenario(world, body)
+
+
 def test_the_queue_and_the_sparring_partner(world, monkeypatch):
     monkeypatch.setattr(service, "WAIT", 1.5)
     monkeypatch.setattr(pairing, "PATIENCE", 2)
