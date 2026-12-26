@@ -3,7 +3,10 @@
 import argparse
 import datetime
 import logging
+import os
 from pathlib import Path
+import signal
+import sys
 
 from aiohttp import web
 
@@ -93,6 +96,9 @@ def main():
         season = store.season(args.ladder)
         if not season:
             raise SystemExit("no such ladder")
+        os.nice(10)  # duels are played meanwhile
+        for ending in (signal.SIGTERM, signal.SIGHUP):  # so that its copy of the database goes when the connection breaks, too
+            signal.signal(ending, lambda *_: sys.exit("stopped, nothing was changed"))
         print(store.rate_again(season["id"]), "matches noted anew")
     elif args.command == "replays":
         try:

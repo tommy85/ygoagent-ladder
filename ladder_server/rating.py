@@ -18,6 +18,9 @@ docs/level_simulation.py compares this with holding an average of all.
 
 from dataclasses import dataclass
 import math
+import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # before numpy loads: with matrices this small, more threads take the processor from the duels and save hardly any time
 
 import numpy as np
 
