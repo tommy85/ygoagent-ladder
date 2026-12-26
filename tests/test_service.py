@@ -1245,6 +1245,7 @@ def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_boar
         await t.agent("D")
         t.store.db.execute("UPDATE matches SET finished=finished-90*86400")
         t.store.db.execute("UPDATE tallies SET day=day-90")
+        t.store.count_again()  # as at the start of the service
         t.store.refit(t.store.season("md")["id"])
         t.ladder.tables.clear()
         assert [(x["name"], x["placed"]) for x in (await board())["agents"]] == [("A", True), ("B", True), ("C", False)]
@@ -1327,6 +1328,14 @@ def test_a_match_with_the_sparring_partner_is_not_rated(world, monkeypatch):
         assert view["matches"] == 1 and view["latest"]["rated"] is False and view["latest"]["a"]["after"] is None
         assert {x["name"]: (x["games"], x["unrated"], x["first"], x["form"]) for x in view["agents"]} == {
             "A": (0, 2, [0, 0, 0], []), "Bot": (0, 2, [0, 0, 0], [])}  # B has not played; both are shown though no game of theirs counts
+        t.store.db.execute("UPDATE entries SET created=created-90*86400")
+        t.ladder.tables.clear()
+        assert [x["name"] for x in (await t.get("/api/ladders/md"))["agents"]] == ["A", "Bot"]  # nor does it matter how long ago they came
+        t.store.set_off(a["entry"], True)  # the administrator takes one off without a rated game too
+        t.ladder.tables.clear()
+        assert [x["name"] for x in (await t.get("/api/ladders/md"))["agents"]] == ["Bot"]
+        t.store.set_off(a["entry"], False)
+        t.ladder.tables.clear()
         mine = await page(a)
         assert (mine["games"], mine["unrated"], mine["rank"], mine["history"], mine["decks"], mine["opponents"]) == (0, 2, None, [], [], [])
         assert [m["id"] for m in mine["recent"]] == [practice] and (await t.get("/api/ladders/md/decks")) == {"decks": [], "ranks": []}

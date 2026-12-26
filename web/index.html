@@ -35,10 +35,11 @@ const match=m=>'<article class="match" data-m="'+m.id+'"><div class="meta num"><
 const left=t=>{const h=(t-Date.now()/1000)/3600;return h<=0?t('即将结束','ending soon', 'まもなく終了'):h<48?t('还剩 '+Math.ceil(h)+' 小时',Math.ceil(h)+' h left', '残り '+Math.ceil(h)+' 時間'):t('还剩 '+Math.ceil(h/24)+' 天',Math.ceil(h/24)+' days left', '残り '+Math.ceil(h/24)+' 日')};
 
 // A long ranking shows its first ten ranks (ten rows while nobody has a rank); the rest is in the page, hidden until the reader asks for it.
-const TOP=10,whole=new Set(),leading=(key,list,row,agents)=>{const n=whole.has(key)||list.length<=TOP?list.length:Math.min(TOP,list.filter(x=>x.placed).length||TOP),more=list.length-n;
+const TOP=10,whole=new Set(),leading=(key,list,row,agents)=>{const n=list.length<=TOP?list.length:Math.min(TOP,list.filter(x=>x.placed).length||TOP),more=list.length-n;
 const placing=agents&&list.slice(n).some(x=>!x.placed&&!x.sparring);  // whoever looks for a new agent is told where it is
 return ['<tbody>'+list.map((x,i)=>i<n?row(x):row(x).replace('<tr','<tr hidden')).join('')+'</tbody>',more?'<button type="button" class="rest" data-all="'+key+'">'+t('显示更多（还有 '+more+' 个'+(placing?'，含定级中的':'')+'）','Show more ('+more+(placing?', some still being placed':'')+')','もっと見る（残り '+more+' 件'+(placing?'、判定中を含む':'')+'）')+'</button>':'']};
-view.addEventListener('click',e=>{const b=e.target.closest('[data-all]');if(!b)return;whole.add(b.dataset.all);const rows=[...b.parentNode.querySelectorAll('tr[hidden]')];rows.forEach(r=>{r.hidden=false});if(b.matches(':focus-visible'))rows[0].querySelector('a').focus({preventScroll:true});b.remove()});  // with the keyboard, on from there
+const unfold=key=>{const b=view.querySelector('[data-all="'+key+'"]'),rows=b?[...b.parentNode.querySelectorAll('tr[hidden]')]:[];rows.forEach(r=>{r.hidden=false});b?.remove();return rows[0]};
+view.addEventListener('click',e=>{const b=e.target.closest('[data-all]');if(!b)return;const keys=b.matches(':focus-visible'),row=unfold(b.dataset.all);whole.add(b.dataset.all);if(keys)row.querySelector('a').focus({preventScroll:true})});  // with the keyboard, on from there
 
 async function ladder(){const d=await get('ladders/'+L),last=d.latest,spots=d.agents.filter(r=>r.games).flatMap(r=>r.placed?[r.elo-r.error,r.elo+r.error]:[r.elo]);  // the wide error of a few games is cut off: it would squeeze the bars of all others
 const lo=Math.min(...spots)-10,hi=Math.max(...spots)+10,X=v=>Math.max(0,Math.min(100,(v-lo)/(hi-lo)*100));let place=0;
@@ -148,7 +149,7 @@ const f=document.createElement('iframe');f.title=cinema.ariaLabel;f.allow='autop
 $('shut').onclick=gone;cinema.onclose=()=>{if(on&&!cinema.open)gone()};  // by Esc
 $('reel').onclick=e=>{const a=e.target.closest('[data-cut]');if(a){e.preventDefault();location.replace(a.href)}};  // another game takes this one's place: Back leaves the player
 
-let shown;const put=(h,bind)=>{if(h===shown)return;view.innerHTML=shown=h;bind&&bind()};  // a page that has not changed stays as it is: nothing flickers, and what is pointed at stays
+let shown;const put=(h,bind)=>{if(h===shown)return;view.innerHTML=shown=h;whole.forEach(key=>unfold(key));bind&&bind()};  // a page that has not changed stays as it is: nothing flickers, and what is pointed at stays
 async function show(quiet){const mine=quiet?seq:++seq;let got;if(!quiet)$('re').disabled=true;try{if(page==='join'){if(quiet)return;await join()}else if(page==='matches')got=await matches(quiet);else if(page.startsWith('decks'))got=await decks(+page.slice(6),quiet);else if(page.startsWith('agent-'))got=await agent(+page.slice(6));else{const h=await ladder();if(mine===seq)put(h)}
 if(got!==false&&mine===seq){$('at').ariaLive=quiet?'off':'polite';$('at').textContent=t('更新于 ','Updated ','更新 ')+new Date().toLocaleTimeString({zh:'zh-CN',en:'en-US',ja:'ja-JP'}[lang],{hourCycle:'h23'})}}catch(e){if(!quiet&&mine===seq)$('at').textContent='';if(!quiet&&mine===seq)shown=null,view.innerHTML='<p class="empty">'+esc(sorry(e))+'</p>'}finally{if(!quiet&&mine===seq)$('re').disabled=false}}
 function route(){const cut=/^#(\w+)\/play-(\d{1,15})-(\d)$/.exec(location.hash);
