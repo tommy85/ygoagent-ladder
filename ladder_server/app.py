@@ -1078,7 +1078,7 @@ class Ladder:
                 shutil.copyfileobj(lines, file)
             packed.close()
 
-        with tempfile.TemporaryFile() as lines:
+        with tempfile.TemporaryFile(dir=self.data) as lines:  # /tmp may be memory
             try:
                 while True:
                     async with self.packing:

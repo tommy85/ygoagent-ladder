@@ -10,9 +10,10 @@ rating agents alone. A game counts decay ** (days since it was played). Games ar
 before the fit, so its cost does not grow with the number of games.
 
 Games only tell differences. The level is held by the agents that have a rank: from one fit to the next their
-average stays, each counting with its games as the fit counts them. A newcomer has no part in that until it is
-placed, and then only what changes after it: however strong or weak it is, it moves nobody. Until two have a rank,
-the average of all by games is 1500. docs/level_simulation.py compares this with holding an average of all.
+average stays, each counting with its games as the fit counts them, up to 300, so that no single one drags the
+others when it changes. A newcomer has no part in that until it is placed, and then only what changes after it:
+however strong or weak it is, it moves nobody. Until two have a rank, the average of all by games is 1500.
+docs/level_simulation.py compares this with holding an average of all.
 """
 
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ KIND = 150.0  # deck types
 SUIT = 60.0  # an agent with one deck type, beyond the sum of the two
 DECAY = 0.90  # per day; docs/decay_simulation.py
 PLACED = 30  # games before an agent has a rank and a part in holding the level
+MOST = 300  # games one agent counts with in that
 DAY = 86400
 DAY_OFFSET = 8 * 3600  # days turn at midnight in Shanghai
 
@@ -93,6 +95,6 @@ def fit(combinations, totals, before=None):
     level = CENTER  # of the average of all agents by games; an error is that of the distance to it
     if before and len(before) > 1:
         holding = list(before)
-        level = average[0] @ x + np.average(np.array(list(before.values())) - x[holding], weights=games[holding])
+        level = average[0] @ x + np.average(np.array(list(before.values())) - x[holding], weights=np.minimum(games[holding], MOST))
     return Fit(read(each[:agents] - average[0], level), read(each[agents:agents + kinds] - average[1]),
                read(member - average[0] - average[1], level), float(x[-1]))

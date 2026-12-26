@@ -69,13 +69,22 @@ def test_whoever_comes_moves_nobody_that_is_placed():
             row[0] += rng.random() < 1 / (1 + 10 ** (-(agents[new] - agents[other] + 80) / 400))
             row[1] += 1
     held = [elo for elo, _ in rating.fit(combinations, totals, dict(enumerate(old))).agents]
-    assert all(abs(held[a] - old[a]) < 12 for a in range(3)) and all(abs(held[a] - old[0] - agents[a] + agents[0]) < 60 for a in (3, 5))
+    assert all(abs(held[a] - old[a]) < 15 for a in range(3)) and all(abs(held[a] - old[0] - agents[a] + agents[0]) < 60 for a in (3, 5))
     loose = [elo for elo, _ in rating.fit(combinations, totals).agents]  # with the average of all by games at 1500 they rise
     assert all(loose[a] - old[a] > 40 for a in range(3))
     # the level is all that differs, and nothing moves in a fit that has nothing new
     assert all(held[a] - loose[a] == pytest.approx(held[0] - loose[0]) for a in range(6))
     again = rating.fit(combinations, totals, dict(enumerate(held))).agents
     assert [elo for elo, _ in again] == pytest.approx(held)
+    # one that plays by far the most and changes does not drag the others: it counts with 300 games, as they do
+    busy, sure = {(a, b): [0.0, 0.0] for a in range(3) for b in range(3) if a != b}, lambda gap, n: [n / (1 + 10 ** (-(gap + 80) / 400)), n]
+    for one, first in ((0, 0), (200, 0)):
+        for (a, b) in busy:
+            busy[a, b] = sure((one if a == 0 else 0) - (one if b == 0 else 0), 3000 if 0 in (a, b) else 300)
+        if not one:
+            even = [elo for elo, _ in rating.fit(combinations[:3], busy).agents]
+    after = [elo for elo, _ in rating.fit(combinations[:3], busy, dict(enumerate(even))).agents]
+    assert after[0] - even[0] > 120 and all(-75 < after[a] - even[a] < -55 for a in (1, 2))
     # one that holds alone would never move: until there are two, the average is 1500
     assert rating.fit([(0, 0), (1, 0)], {(0, 1): [9, 10]}, {0: 1700}).agents == rating.fit([(0, 0), (1, 0)], {(0, 1): [9, 10]}).agents
 
