@@ -458,7 +458,7 @@ def test_a_game_decays_from_its_own_day(world, monkeypatch):
             t.store.db.execute("UPDATE games SET finished=? WHERE match=? AND number=?", (finished, match, number))
         t.store.count_again()
         seen, fit = [], rating.fit
-        monkeypatch.setattr(rating, "fit", lambda combinations, totals: seen.append(totals) or fit(combinations, totals))
+        monkeypatch.setattr(rating, "fit", lambda combinations, totals, *more: seen.append(totals) or fit(combinations, totals, *more))
         t.store.refit(t.store.season("md")["id"])
         assert sorted(weight for _, weight in seen[0].values()) == [0.9, 1]
     scenario(world, body)
@@ -1352,7 +1352,7 @@ def test_a_match_with_the_sparring_partner_is_not_rated(world, monkeypatch):
         assert one["id"] == two["id"] and one["rated"] is True
         for number in (1, 2):
             await t.event(one["id"], number, "a" if one["goes_first"] else "b")
-        assert entry(a)["games"] == 2 == entry(b)["games"] and entry(a)["elo"] > 1500 > entry(b)["elo"] and entry(spar) == {"games": 0, "elo": 1500}
+        assert entry(a)["games"] == 2 == entry(b)["games"] and entry(a)["elo"] > 1500 > entry(b)["elo"] and entry(spar) == {"games": 0, "elo": pytest.approx(1500)}
         view, mine = await t.get("/api/ladders/md"), await page(a)
         assert view["matches"] == 2 and {x["name"]: (x["games"], x["unrated"], x["form"]) for x in view["agents"]} == {
             "A": (2, 2, ["w", "w"]), "B": (2, 0, ["l", "l"]), "Bot": (0, 2, [])}
@@ -1374,13 +1374,60 @@ def test_a_match_with_the_sparring_partner_is_not_rated(world, monkeypatch):
         t.store.db.execute("UPDATE entries SET games=games+2 WHERE id IN (?,?)", (a["entry"], spar["entry"]))
         t.store.count_again()
         t.store.refit(t.store.season("md")["id"])
-        assert not t.store.match(practice)["rated"] and entry(spar) == {"games": 0, "elo": 1500} and entry(a)["games"] == 2
+        assert not t.store.match(practice)["rated"] and entry(spar) == {"games": 0, "elo": pytest.approx(1500)} and entry(a)["games"] == 2
         assert abs(entry(a)["elo"] - elo) < 1e-6 and (await page(a))["recent"][1]["a"]["after"] is None
         # and what such a version reads of a finished match is there again, should the service go back to it
         t.store.db.execute("UPDATE matches SET before_a=NULL, after_a=NULL, error_a=NULL, before_b=NULL, after_b=NULL, error_b=NULL WHERE id=?", (practice,))
         t.store.count_again()
         row = t.store.match(practice)
-        assert {row["after_a"], row["after_b"]} == {entry(a)["elo"], 1500} and None not in (row["before_a"], row["error_a"], row["before_b"], row["error_b"])
+        assert sorted((row["after_a"], row["after_b"])) == pytest.approx([1500, entry(a)["elo"]]) and None not in (row["before_a"], row["error_a"], row["before_b"], row["error_b"])
+    scenario(world, body)
+
+
+def test_a_newcomer_moves_nobody_that_is_placed(world, monkeypatch):
+    monkeypatch.setattr(rating, "PLACED", 4)
+
+    async def body(t):
+        a, b, c = [await t.agent(name) for name in "ABC"]
+        season = t.store.season("md")["id"]
+        ratings = lambda: {row["entry"]: row["elo"] for row in t.store.all("SELECT id AS entry, elo FROM entries WHERE season=? AND games>0", season)}
+
+        async def beats(winner, loser):
+            match = (await t.pair(winner, loser))[0]["id"]
+            for number in (1, 2):
+                await t.event(match, number, "a" if t.store.match(match)["a"] == winner["entry"] else "b", GOOD)
+            return match
+
+        await beats(a, b)
+        assert sum(ratings().values()) / 2 == pytest.approx(1500)
+        await beats(a, b)
+        two = ratings()  # four games each: from here on these two hold the level
+        for games, (winner, loser) in enumerate(((a, c), (a, c), (b, c)), 3):
+            before = ratings()
+            await beats(winner, loser)
+            now = ratings()
+            weight = {row["id"]: row["games"] for row in t.store.all("SELECT id, games FROM entries")}
+            holding = [x["entry"] for x in (a, b, c) if weight[x["entry"]] >= 4 and x["entry"] in before]
+            assert sum(weight[x] * (now[x] - before[x]) for x in holding) == pytest.approx(0, abs=1e-6) and len(holding) == (2 if games == 3 else 3)
+        assert now[c["entry"]] < now[b["entry"]] < now[a["entry"]] and sum(now.values()) / 3 < 1500 - 50  # the weak one lowers the average, and lifts nobody
+        # an agent without a rated game stands at the average of the others: there the fit expects it
+        d = await t.agent("D")
+        start = lambda: t.store.one("SELECT elo FROM entries WHERE id=?", d["entry"])["elo"]
+        assert start() == pytest.approx(sum(now.values()) / 3)
+        void = await beats(b, a)
+        assert start() == pytest.approx(sum(ratings().values()) / 3)
+        moved = ratings()
+        await t.post("/api/admin/login", {"key": "admin-key"})
+        await t.post("/api/admin/act", {"action": "void", "id": void})
+        assert ratings() == pytest.approx(now, abs=2) and moved != pytest.approx(now, abs=2)  # and back, but for what the weights of the last fit differ
+        # a season whose numbers another rule has set goes on from them: after an update nobody's Elo has changed
+        types = {(row["entry"], row["kind"]): row["elo"] for row in t.store.all("SELECT * FROM entry_ratings")}
+        t.store.db.execute("UPDATE entries SET elo=elo+123")
+        lifted = ratings()
+        t.store.count_again()
+        t.store.refit(season)
+        assert ratings() == pytest.approx(lifted) and min(lifted.values()) > 1000
+        assert {(row["entry"], row["kind"]): row["elo"] for row in t.store.all("SELECT * FROM entry_ratings")} == pytest.approx({key: elo + 123 for key, elo in types.items()}, abs=1e-6)
     scenario(world, body)
 
 

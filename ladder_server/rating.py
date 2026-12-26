@@ -8,6 +8,11 @@ The table ranks the agent part, so a strong deck earns its pilot nothing
 and a weak one costs nothing; docs/deck_rating_simulation.py compares this with
 rating agents alone. A game counts decay ** (days since it was played). Games are summed per pairing
 before the fit, so its cost does not grow with the number of games.
+
+Games only tell differences. The level is held by the agents that have a rank: from one fit to the next their
+average stays, each counting with its games as the fit counts them. A newcomer has no part in that until it is
+placed, and then only what changes after it: however strong or weak it is, it moves nobody. Until two have a rank,
+the average of all by games is 1500. docs/level_simulation.py compares this with holding an average of all.
 """
 
 from dataclasses import dataclass
@@ -22,6 +27,7 @@ PRIOR = 400.0  # agents, and the advantage of choosing who goes first
 KIND = 150.0  # deck types
 SUIT = 60.0  # an agent with one deck type, beyond the sum of the two
 DECAY = 0.90  # per day; docs/decay_simulation.py
+PLACED = 30  # games before an agent has a rank and a part in holding the level
 DAY = 86400
 DAY_OFFSET = 8 * 3600  # days turn at midnight in Shanghai
 
@@ -32,7 +38,7 @@ def day(timestamp):
 
 @dataclass
 class Fit:
-    """Lists of (Elo, standard error). Agents and kinds average to 1500; a combination is on the agents' scale."""
+    """Lists of (Elo, standard error). Kinds average to 1500; a combination is on the agents' scale."""
 
     agents: list
     kinds: list
@@ -40,8 +46,9 @@ class Fit:
     choice: float  # Elo advantage of choosing who goes first
 
 
-def fit(combinations, totals):
-    """combinations: (agent, kind) indices from 0. totals: {(chooser, other) combination indices: [score of the chooser, weight]}."""
+def fit(combinations, totals, before=None):
+    """combinations: (agent, kind) indices from 0. totals: {(chooser, other) combination indices: [score of the chooser, weight]}.
+    before: {agent index: Elo of the last fit}, for those that hold the level; one alone would never move, and does not."""
     if not combinations:
         return Fit([], [], [], 0.0)
     owner, kind = np.array(combinations).T
@@ -76,11 +83,16 @@ def fit(combinations, totals):
             break
     covariance = np.linalg.inv(hessian)
 
-    def read(contrast):
+    def read(contrast, level=CENTER):
         errors = np.sqrt(np.einsum("ij,ij->i", contrast @ covariance, contrast))
-        return list(zip((CENTER + contrast @ x).tolist(), errors.tolist()))
+        return list(zip((level + contrast @ x).tolist(), errors.tolist()))
 
     each, average = np.eye(size), np.zeros((2, size))
-    average[0, :agents], average[1, agents:agents + kinds] = 1 / agents, 1 / kinds
-    return Fit(read(each[:agents] - average[0]), read(each[agents:agents + kinds] - average[1]),
-               read(member - average[0] - average[1]), float(x[-1]))
+    games = np.bincount(owner, each_chooser(weight) + each_other(weight), agents)
+    average[0, :agents], average[1, agents:agents + kinds] = games / games.sum(), 1 / kinds
+    level = CENTER  # of the average of all agents by games; an error is that of the distance to it
+    if before and len(before) > 1:
+        holding = list(before)
+        level = average[0] @ x + np.average(np.array(list(before.values())) - x[holding], weights=games[holding])
+    return Fit(read(each[:agents] - average[0], level), read(each[agents:agents + kinds] - average[1]),
+               read(member - average[0] - average[1], level), float(x[-1]))

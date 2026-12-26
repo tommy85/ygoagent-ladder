@@ -22,14 +22,17 @@ def test_fit_separates_agents_from_decks_and_from_the_choice_of_the_turn():
     rng = random.Random(1)
     agents, decks = [150, 40, -60, -130], [120, 0, -120]
     combinations = [(a, d) for a in range(4) for d in range(3) if (a + d) % 4 != 3]
-    fit = rating.fit(combinations, play(rng, combinations, lambda a, d: agents[a] + decks[d], 40000))
-    assert sum(elo for elo, _ in fit.agents) / 4 == pytest.approx(1500)
+    totals = play(rng, combinations, lambda a, d: agents[a] + decks[d], 40000)
+    fit = rating.fit(combinations, totals)
+    by_games = lambda values: sum(w * (values[combinations[x][0]] + values[combinations[y][0]]) for (x, y), (_, w) in totals.items()) / 80000
+    assert by_games([elo for elo, _ in fit.agents]) == pytest.approx(1500)
     assert sum(elo for elo, _ in fit.kinds) / 3 == pytest.approx(1500)
-    for found, true in ((fit.agents, agents), (fit.kinds, decks)):
+    middle = by_games(agents)
+    for found, true in ((fit.agents, [value - middle for value in agents]), (fit.kinds, decks)):
         for (elo, error), value in zip(found, true):
             assert abs(elo - 1500 - value) < min(45, 3 * error)
     for (elo, error), (a, d) in zip(fit.combinations, combinations):
-        assert abs(elo - 1500 - agents[a] - decks[d]) < 25
+        assert abs(elo - 1500 + middle - agents[a] - decks[d]) < 25
     assert fit.choice == pytest.approx(80, abs=10)
 
 
@@ -50,6 +53,31 @@ def test_weights_and_idle_agents():
     even = rating.fit(pair, {(0, 1): [5, 10], (1, 0): [5, 10]})
     assert rating.fit(pair, {(0, 1): [0.5, 1], (1, 0): [0.5, 1]}).agents[0][1] > even.agents[0][1]
     assert rating.fit([], {}).agents == []
+
+
+def test_whoever_comes_moves_nobody_that_is_placed():
+    rng = random.Random(3)
+    agents = [120, 30, -90, -400, -400, 300]  # three that were there, then two weak ones and a strong one
+    combinations = [(a, 0) for a in range(6)]
+    strength = lambda a, d: agents[a]
+    totals = play(rng, combinations[:3], strength, 6000)
+    old = [elo for elo, _ in rating.fit(combinations[:3], totals).agents]
+    for new, games in ((3, 3000), (4, 20), (5, 400)):  # the first of them plays more than each of the others did
+        for _ in range(games):
+            other = rng.randrange(3)
+            row = totals.setdefault((new, other), [0, 0])
+            row[0] += rng.random() < 1 / (1 + 10 ** (-(agents[new] - agents[other] + 80) / 400))
+            row[1] += 1
+    held = [elo for elo, _ in rating.fit(combinations, totals, dict(enumerate(old))).agents]
+    assert all(abs(held[a] - old[a]) < 12 for a in range(3)) and all(abs(held[a] - old[0] - agents[a] + agents[0]) < 60 for a in (3, 5))
+    loose = [elo for elo, _ in rating.fit(combinations, totals).agents]  # with the average of all by games at 1500 they rise
+    assert all(loose[a] - old[a] > 40 for a in range(3))
+    # the level is all that differs, and nothing moves in a fit that has nothing new
+    assert all(held[a] - loose[a] == pytest.approx(held[0] - loose[0]) for a in range(6))
+    again = rating.fit(combinations, totals, dict(enumerate(held))).agents
+    assert [elo for elo, _ in again] == pytest.approx(held)
+    # one that holds alone would never move: until there are two, the average is 1500
+    assert rating.fit([(0, 0), (1, 0)], {(0, 1): [9, 10]}, {0: 1700}).agents == rating.fit([(0, 0), (1, 0)], {(0, 1): [9, 10]}).agents
 
 
 def test_days_turn_at_midnight_in_shanghai():

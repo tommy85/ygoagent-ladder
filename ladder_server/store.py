@@ -274,7 +274,7 @@ class Store:
                 raise Refused(f"一个账号每赛季最多 {AGENTS} 个 agent 版本", f"an account has at most {AGENTS} agent versions in a season",
                               f"1 アカウントにつき、1 シーズンのエージェントのバージョンは {AGENTS} 個までです")
             self.db.execute("INSERT OR IGNORE INTO entries(season, agent, elo, error, created) VALUES(?,?,?,?,?)",
-                            (season, agent, rating.CENTER, rating.PRIOR, now))
+                            (season, agent, self._start(season), rating.PRIOR, now))
             entry = self.one("SELECT id FROM entries WHERE season=? AND agent=?", season, agent)["id"]
             ladder = self.one("SELECT ladder FROM seasons WHERE id=?", season)["ladder"]
             for deck in decks:
@@ -468,6 +468,10 @@ class Store:
         self.db.execute("DELETE FROM tallies")
         self._count("m.status='done'")
 
+    def _start(self, season):
+        """The Elo of an agent without a rated game: the average of those that have one, where the prior of the fit puts it."""
+        return self.one("SELECT AVG(elo) AS n FROM entries WHERE season=? AND games>0", season)["n"] or rating.CENTER
+
     def _refit(self, season, now):
         decay = self.one("SELECT decay FROM seasons WHERE id=?", season)["decay"]
         today = rating.day(now)
@@ -484,10 +488,13 @@ class Store:
             total = totals.setdefault(tuple(index[row[side], row[side + "_kind"]] for side in (chooser, other)), [0.0, 0.0])
             total[0] += aged * score
             total[1] += aged * row["weight"]
-        fitted = rating.fit([(entries.index(entry), kinds.index(kind)) for entry, kind in combinations], totals)
+        holding = {row["entry"]: row["elo"] for row in self.all("SELECT DISTINCT r.entry, e.elo FROM entry_ratings r JOIN entries e ON e.id=r.entry "
+                                                                "WHERE e.season=? AND e.games>=?", season, rating.PLACED)}
+        fitted = rating.fit([(entries.index(entry), kinds.index(kind)) for entry, kind in combinations], totals,
+                            {i: holding[entry] for i, entry in enumerate(entries) if entry in holding})
         self.db.executemany("UPDATE entries SET elo=?, error=? WHERE id=?",
                             [(*value, entry) for value, entry in zip(fitted.agents, entries)])
-        self.db.execute("UPDATE entries SET elo=?, error=? WHERE season=? AND games=0", (rating.CENTER, rating.PRIOR, season))
+        self.db.execute("UPDATE entries SET elo=?, error=? WHERE season=? AND games=0", (self._start(season), rating.PRIOR, season))
         self.db.execute("DELETE FROM kind_ratings WHERE season=?", (season,))
         self.db.execute("DELETE FROM entry_ratings WHERE entry IN (SELECT id FROM entries WHERE season=?)", (season,))
         self.db.executemany("INSERT INTO kind_ratings VALUES(?,?,?,?)",

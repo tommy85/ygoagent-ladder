@@ -41,7 +41,7 @@ REASONS = {0: "surrender", 1: "lp", 2: "deckout", 3: "timeout"}
 ART = "https://images.ygoprodeck.com/images/cards_cropped/{}.jpg"
 PLAYER = "https://neos.moecube.com"  # plays a replay in the browser, which reads the file from here: /replay?url=...
 Z95 = 1.96
-PLACED = 30  # games before an agent gets a rank
+PLACED = rating.PLACED  # games before an agent gets a rank
 PLACED_DECK = 10  # and before it gets one with a deck type
 WISHES = ("never", "only")  # what a waiting slot may ask for instead of the usual: no sparring partner, or nobody else
 OTHER = {"a": "b", "b": "a"}
