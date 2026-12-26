@@ -1,4 +1,4 @@
-"""python -m ladder_server serve|accounts|approve|disable|key|new-key|sparring|season-open|season-close|replays|watch"""
+"""python -m ladder_server serve|accounts|approve|disable|key|new-key|sparring|season-open|season-close|rate-again|replays|watch"""
 
 import argparse
 import datetime
@@ -47,6 +47,8 @@ def main():
     opened.add_argument("--trial", action="store_true", help="a trial before season 1")
     closed = commands.add_parser("season-close")
     closed.add_argument("ladder")
+    commands.add_parser("rate-again", help="after a change of the rating rules: note the ratings of the season's past matches anew; "
+                                           "those of today stay").add_argument("ladder")
     commands.add_parser("accounts")
     sparring = commands.add_parser("sparring", help="an account for the ladder's own agents; they play those who find nobody else")
     sparring.add_argument("name")
@@ -87,6 +89,11 @@ def main():
         store.open_season(decks.load_environment(args.environment), ends, args.decay, args.trial)
     elif args.command == "season-close":
         store.close_season(args.ladder)
+    elif args.command == "rate-again":
+        season = store.season(args.ladder)
+        if not season:
+            raise SystemExit("no such ladder")
+        print(store.rate_again(season["id"]), "matches noted anew")
     elif args.command == "replays":
         try:
             print("\n".join(archive.keep(args.data, store, None if args.limit_gb is None else int(args.limit_gb * 2 ** 30), args.held)) or "nothing new")

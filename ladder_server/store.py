@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import tempfile
 import time
 
 from . import rating
@@ -416,9 +417,12 @@ class Store:
                 raise Refused("这场比赛不能恢复", "this match cannot be restored", "このマッチは元に戻せません")
             self._recount(row, 1)
 
-    def _recount(self, row, sign, reason=None):
-        if self.one("SELECT status FROM seasons WHERE id=?", row["season"])["status"] == "closed":
+    def _still_runs(self, season):
+        if self.one("SELECT status FROM seasons WHERE id=?", season)["status"] == "closed":
             raise Refused("这个赛季已经结束，成绩不能再改", "this season is over, its results are final", "このシーズンは終了しており、成績は変更できません")
+
+    def _recount(self, row, sign, reason=None):
+        self._still_runs(row["season"])
         self.db.execute("UPDATE matches SET status=?, void_reason=? WHERE id=?", ("done" if sign > 0 else "void", reason, row["id"]))
         if not row["rated"]:
             return
@@ -467,6 +471,44 @@ class Store:
             self.db.execute(f"UPDATE matches SET {noted} WHERE status='done' AND rated=0 AND after_{side} IS NULL")
         self.db.execute("DELETE FROM tallies")
         self._count("m.status='done'")
+
+    def rate_again(self, season):
+        """Note the ratings before and after every finished match of a season anew, as if the rules of today had held since
+        its first day. For after a change of the rules, which leaves a break in the curves of the agents. The ratings of
+        today stay, and the past is put on their level. The season is played through on a copy, about a minute for 4,000
+        matches, and the service may go on meanwhile. Returns the number of matches."""
+        self._still_runs(season)
+        with tempfile.TemporaryDirectory() as room:
+            again = Store(Path(room) / "ladder.sqlite3")
+            self.db.backup(again.db)
+            elos = lambda: {row["id"]: row["elo"] for row in again.all("SELECT id, elo FROM entries WHERE season=? AND games>0", season)}
+            with again.transaction():
+                now = time.time()
+                again._refit(season, now)
+                stay = elos()
+                matches = again.all("SELECT * FROM matches WHERE season=? AND status='done' ORDER BY finished, id", season)
+                again.db.execute("DELETE FROM tallies WHERE season=?", (season,))
+                again.db.execute("DELETE FROM entry_ratings WHERE entry IN (SELECT id FROM entries WHERE season=?)", (season,))
+                again.db.execute("UPDATE entries SET games=0, elo=?, error=? WHERE season=?", (rating.CENTER, rating.PRIOR, season))
+                today = rating.day(matches[0]["finished"] if matches else now)
+                for match in [*matches, None]:
+                    moment = match["finished"] if match else now
+                    while today < rating.day(moment):  # the service refits at midnight
+                        today += 1
+                        again._refit(season, today * rating.DAY - rating.DAY_OFFSET)
+                    if match:
+                        again._finish(match, moment)
+                apart = [stay[entry] - elo for entry, elo in elos().items()]
+                noted = again.all("SELECT * FROM matches WHERE season=? AND status='done'", season)
+            again.db.close()
+        level = sum(apart) / len(apart) if apart else 0.0
+        if any(abs(one - level) > 0.01 for one in apart):  # the same games by the same rules: only the level can differ
+            raise RuntimeError(f"the ratings of today do not follow from the matches; nothing was changed: {sorted(apart)}")
+        with self.transaction():
+            self.db.executemany("UPDATE matches SET before_a=?, after_a=?, error_a=?, before_b=?, after_b=?, error_b=? WHERE id=? AND status='done'",
+                                [(row["before_a"] + level, row["after_a"] + level, row["error_a"],
+                                  row["before_b"] + level, row["after_b"] + level, row["error_b"], row["id"]) for row in noted])
+        return len(noted)
 
     def _start(self, season):
         """The Elo of an agent without a rated game: the average of those that have one, where the prior of the fit puts it."""

@@ -7,10 +7,12 @@ import http.server
 import io
 import json
 import os
+import random
 import sqlite3
 import struct
 import threading
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
 import zipfile
@@ -1461,6 +1463,62 @@ def test_a_newcomer_moves_nobody_that_is_placed(world, monkeypatch):
         assert ratings() == pytest.approx(lifted) and min(lifted.values()) > 1000
         assert {(row["entry"], row["kind"]): row["elo"] for row in t.store.all("SELECT * FROM entry_ratings")} == pytest.approx({key: elo + 123 for key, elo in types.items()}, abs=1e-6)
     scenario(world, body)
+
+
+def test_the_past_is_noted_anew_by_the_rules_of_today(world, tmp_path, monkeypatch):
+    _, changed = world
+    same = Store(tmp_path / "same/ladder.sqlite3")
+    same.open_season(decks.load_environment(tmp_path / "environments/md.json"))
+    season, first, clock, fit = changed.season("md")["id"], rating.day(time.time()) - 4, [time.time()], rating.fit
+    assert same.season("md")["id"] == season
+    monkeypatch.setattr("ladder_server.store.time", SimpleNamespace(time=lambda: clock[0], sleep=time.sleep))
+    monkeypatch.setattr(rating, "PLACED", 6)
+
+    def play(store, held_since):
+        """Five days of the same matches. Until a day the average of all is 1500, as it once was; from then on the placed hold the level."""
+        rng, strength = random.Random(5), {}
+
+        def enter(name, **more):
+            account = store.register(name, "member " + name)[0]
+            store.set_account(account, status="active", **more)
+            return store.enter(account, season, name, "1", [{"digest": name, "name": name, "icon": 1, "chosen": False, "turn": "first",
+                                                             "cards": {"main": [], "extra": []}, "kind": ("other", {}, 1)}])
+
+        def match(a, b, rated=True):
+            clock[0] += 600
+            number = store.create_match(season, a, b, store.next_deck(a)["id"], store.next_deck(b)["id"], "x", "y", [], "engine", rated)
+            for game in (1, 2):
+                a_wins = rng.random() < 1 / (1 + 10 ** ((strength.get(b, 0) - strength[a]) / 400))
+                store.record_game(number, game, "ab"[game - 1], "a" if a_wins else "b", "lp")
+
+        for day in range(5):
+            clock[0] = (first + day) * rating.DAY - rating.DAY_OFFSET + 1
+            monkeypatch.setattr(rating, "fit", fit if day >= held_since else lambda combinations, totals, before=None: fit(combinations, totals))
+            if day == 0:
+                strength |= {enter("A"): 300, enter("B"): 100, enter("C"): 0}
+                bot = enter("Bot", sparring=1)
+            else:
+                store.refit(season)
+            if day == 2:
+                strength[enter("D")] = -600  # loses, and lifts the others while the average of all is held
+            for _ in range(6):
+                match(*rng.sample(sorted(strength), 2))
+            match(min(strength), bot, rated=False)
+
+    noted = lambda store: [row[key + side] for row in store.all("SELECT * FROM matches ORDER BY id") for key in ("before_", "after_") for side in "ab"]
+    errors = lambda store: [row["error_" + side] for row in store.all("SELECT * FROM matches ORDER BY id") for side in "ab"]
+    ratings = lambda store: [store.all(f"SELECT * FROM {table} ORDER BY 1, 2") for table in ("entries", "entry_ratings", "kind_ratings", "tallies")]
+    apart = lambda: [one - other for one, other in zip(noted(changed), noted(same))]
+    play(changed, 4), play(same, 0)
+    assert max(apart()) - min(apart()) > 40  # the curves break where the rules changed
+    stay = ratings(changed)
+    assert changed.rate_again(season) == 35 and ratings(changed) == stay
+    assert max(apart()) - min(apart()) < 1e-3 and errors(changed) == pytest.approx(errors(same))  # as if they had always been those of today
+    kept = noted(same)
+    assert same.rate_again(season) == 35 and noted(same) == pytest.approx(kept)
+    changed.db.execute("UPDATE seasons SET status='closed'")
+    with pytest.raises(decks.Refused):
+        changed.rate_again(season)
 
 
 def test_who_plays_the_partner_only_keeps_nobody_waiting(world, monkeypatch):

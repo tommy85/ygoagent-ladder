@@ -115,6 +115,10 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
   - 所以这台机器上 `ROOMS` 不要超过 48，32 以内留有余量。全程网页接口延迟 8 到 20 毫秒。
   - 一局录像平均 0.74 KB，在磁盘上占一个 4 KB 的块；连数据库在内一场比赛约 10 KB。录像文件小，先用完的是文件数：这台虚机的磁盘（118 GB）一共能放 780 万个文件，零散录像约能放 370 万场，这时才用掉 37 GB 左右。打完后三天内网关还留着一份副本，约 40 KB 一场。
   - 每打完一场计分的比赛要重算一次全赛季的 Elo，耗时随“agent 版本 × 卡组类型”的组合数增长：约 200 个组合 35 毫秒，500 个 0.2 秒，1000 个 0.7 秒，2000 个 4 秒。组合数接近 1000 时要先把这一步改成后台计算。
+- **改了计分规则以后**：每场比赛记着双方赛前和赛后的 Elo，agent 页的曲线、比赛列表和录像标签用的都是它。规则一改，以前记的还是旧规则的数字，曲线会在那天断开。运行 `ladder rate-again md`（或 `ocg`），把这个赛季按现在的规则从头重放一遍，重写这些数字。
+  - 现在的 Elo 和名次不变：同样的对局按同样的规则，重放的结果和现在只差一个对所有人都相同的数，以前的数字整体平移到现在的水平。对不上时报错退出，什么都不改。
+  - 重放在数据库的副本上进行，4,000 场约一分钟，天梯照常运行，不用暂停。已经结束的赛季不能重算。
+  - 已经打好的录像包不改，里面的 `elo_before`、`elo_after` 仍是打包时的数字。网页上打包下载的标签是新的。
 - **退回旧版**：退到没有陪练和故障检查的版本（`473908e` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-windbot.service agent-ladder-watch.timer`，否则这两个服务会反复报错。退到没有自动更新脚本的版本（`9481cb1` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-cards.timer agent-ladder-cards.path`，否则旧的更新脚本每天会停一次服，把卡片脚本换回以前的来源。数据库不用改。
 - **更新脚本和卡片**：在管理页的“卡片脚本和引擎”里点“检查并更新”，或者在虚机上运行 `sudo -u ladder touch /var/lib/agent-ladder/ladder/UPDATE_CARDS`，两者一样，都由系统服务执行，ssh 断开也不影响；过程看 `journalctl -u agent-ladder-cards`。
   - 脚本取自 MyCard 正式服的脚本库 [ygopro-scripts-888](https://code.moenext.com/mycard/ygopro-scripts-888)，再叠上先行卡仓库 [pre-release-database-cdb](https://code.moenext.com/mycard/pre-release-database-cdb) 的脚本，两边都有时以后者为准。播放录像的 Neos 用的是同一套。需要虚机上有 `git`。
