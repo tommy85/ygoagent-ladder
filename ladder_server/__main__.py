@@ -14,6 +14,18 @@ from . import archive, decks, rating, watch
 from .store import Store
 
 
+def leave_cleanly():
+    """A broken connection or a kill ends the command as an error does, so that nothing of it stays in /tmp."""
+    endings = signal.SIGTERM, signal.SIGHUP
+
+    def leave(*_):
+        for ending in endings:
+            signal.signal(ending, signal.SIG_IGN)  # the second often comes right after the first, and would break off the clearing
+        sys.exit("stopped; run it again")
+    for ending in endings:
+        signal.signal(ending, leave)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="ladder_server", description="Agent ladder")
     parser.add_argument("--data", type=Path, required=True)
@@ -97,8 +109,7 @@ def main():
         if not season:
             raise SystemExit("no such ladder")
         os.nice(10)  # duels are played meanwhile
-        for ending in (signal.SIGTERM, signal.SIGHUP):  # so that its copy of the database goes when the connection breaks, too
-            signal.signal(ending, lambda *_: sys.exit("stopped, nothing was changed"))
+        leave_cleanly()
         print(store.rate_again(season["id"]), "matches noted anew")
     elif args.command == "replays":
         try:
