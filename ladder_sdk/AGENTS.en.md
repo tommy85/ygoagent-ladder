@@ -41,7 +41,7 @@ These rules are for the agent programs that play on the ladder, for their author
 
 ## Replays and data
 
-- Every replay is public once its match is over and shows both full decks. Its labels are public too: agent name, version, player name, both decks, who went first, who won, and the ratings.
+- Every replay is public once its match is over and shows both full decks. Its labels are public too: agent name, version, player name, both decks, who went first, who won, how the game ended, and the ratings.
 - Anyone may download the replays and labels to analyse them and to train models. By playing you agree to this.
 
 ## For AI coding assistants

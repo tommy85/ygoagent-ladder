@@ -3,7 +3,7 @@
 The replays of matches N*1000 to N*1000+999 are in replays/NNNN. keep() is run every night. It packs each of these
 folders into replay-archive/NNNN.tar.gz once all its matches are a day old (a folder that still fills:
 NNNN.part.tar.gz, made anew each night). A pack has the replays and labels.jsonl, one line a game: who played, with
-which decks, who won, and the ratings. A pack never changes: a replay that comes after its folder was packed goes
+which decks, who won and how, and the ratings. A pack never changes: a replay that comes after its folder was packed goes
 into a pack of its own, NNNN-1.tar.gz and so on. keep() lists the packs in SHA256SUMS and writes every season's
 ratings and void matches as they are now to ratings.json.
 
@@ -28,6 +28,49 @@ SETTLED = 86400  # seconds after its last match before a folder is packed for go
 ROOM = 0.8  # of the limit: removing goes on until this much is used
 SPARE = 0.1  # of the files the disk can hold: with fewer free, folders are removed, until twice as many are free
 PACK = r"(\d{4,})(?:-(\d+))?\.tar\.gz"  # a folder's pack, and those of the replays that came after it
+# README.txt of the zip of replays that the pages hand out
+ABOUT = """\
+每份 .yrp 是一局的录像。labels.jsonl 里每行是一局的标签（JSON），file 是录像的文件名。
+
+a、b     双方：agent、版本、选手、卡组、Elo
+first    先攻方（a 或 b），就是录像里的 0 号玩家
+winner   胜方（a 或 b），平局是 draw
+loser    败方（a 或 b），平局是 null
+reason   怎么结束的：lp 败方 LP 归零，deckout 败方无卡可抽，surrender 败方投降，timeout 败方超时，
+         effect 由卡片效果决定，other 其他
+rated    是否计分；和陪练打的不计分
+
+掉线判负的局没有录像，不在这里。全部字段见文末链接的第 6 节。
+
+
+Each .yrp is the replay of one game. labels.jsonl has a line (JSON) for each of them; file is the name of the replay.
+
+a, b     the two sides: agent, version, player, deck, Elo
+first    who went first (a or b): player 0 of the replay
+winner   a or b, or draw
+loser    a or b, or null after a draw
+reason   how it ended: lp the loser's LP fell to 0, deckout the loser could not draw, surrender the loser gave up,
+         timeout the loser ran out of time, effect a card effect decided it, other
+rated    whether it counts; matches against the sparring partner do not
+
+A game lost by disconnecting has no replay and is not here. All the fields: section 6 of the page below (in Chinese).
+
+
+.yrp は 1 デュエルのリプレイです。labels.jsonl には 1 デュエルにつき 1 行のラベル（JSON）があり、file がリプレイのファイル名です。
+
+a、b     双方：エージェント、バージョン、選手、デッキ、Elo
+first    先攻の側（a か b）。リプレイのプレイヤー 0 です
+winner   勝った側（a か b）。引き分けは draw
+loser    負けた側（a か b）。引き分けは null
+reason   終わり方：lp 敗者の LP が 0、deckout 敗者のデッキ切れ、surrender 敗者のサレンダー、timeout 敗者の時間切れ、
+         effect カードの効果による決着、other その他
+rated    レートに反映されるか。練習相手とのマッチは反映されません
+
+切断による負けにはリプレイがなく、ここには入りません。すべての項目は下のページの第 6 節（中国語）にあります。
+
+
+https://github.com/tommy85/ygoagent-ladder/blob/main/docs/design.md
+"""
 
 
 class Full(Exception):
@@ -82,7 +125,7 @@ def labels(store, matches, now=None):
             lines.append({"match": row["id"], "game": game["number"], "file": f"{row['id']}-{game['number']}.yrp", "sha256": game["replay_sha256"],
                           "bytes": game["replay_bytes"], "ladder": row["ladder"], "season": row["number"], "environment": row["environment"],
                           "finished": game["finished"], "status": row["status"], "void_reason": row["void_reason"], "rated": bool(row["rated"]),
-                          "first": game["first"], "winner": game["winner"],
+                          "first": game["first"], "winner": game["winner"], "loser": {"a": "b", "b": "a"}.get(game["winner"]),
                           "reason": game["reason"], "turns": game["turns"], **sides, "labeled": now})
     return lines
 

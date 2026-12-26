@@ -68,18 +68,16 @@ def test_each_replay_has_a_label_and_a_full_folder_is_packed(world, monkeypatch)
         before = (data / "replay-archive/0000.tar.gz").read_bytes()
         assert archive.keep(data, t.store, now=now + 9 * archive.SETTLED) == [] and (data / "replay-archive/0000.tar.gz").read_bytes() == before
 
-        # the zip of replays carries the labels of what is in it, and begins a new file of them when one is long
-        answer = await t.client.get("/api/ladders/md/replays.zip")
-        with zipfile.ZipFile(io.BytesIO(await answer.read())) as packed:
-            assert packed.namelist() == ["2-1.yrp", "2-2.yrp", "1-1.yrp", "1-2.yrp", "labels.jsonl"] and packed.testzip() is None
-            assert [json.loads(line)["file"] for line in packed.read("labels.jsonl").decode().splitlines()] == ["2-1.yrp", "2-2.yrp", "1-1.yrp", "1-2.yrp"]
-            assert json.loads(packed.read("labels.jsonl").decode().splitlines()[0])["b"]["deck"]["main"] == MAIN
-        monkeypatch.setattr(service, "BATCH", 1)
-        monkeypatch.setattr(service, "LABELS", 1)
-        answer = await t.client.get("/api/ladders/md/replays.zip")
-        with zipfile.ZipFile(io.BytesIO(await answer.read())) as packed:
-            assert packed.namelist() == ["2-1.yrp", "2-2.yrp", "labels.jsonl", "1-1.yrp", "1-2.yrp", "labels-2.jsonl"] and packed.testzip() is None
-            assert [json.loads(line)["file"] for line in packed.read("labels-2.jsonl").decode().splitlines()] == ["1-1.yrp", "1-2.yrp"]
+        # the zip of replays carries the labels of all that is in it in one file, also when it is packed in several goes
+        for batch in (200, 1):
+            monkeypatch.setattr(service, "BATCH", batch)
+            answer = await t.client.get("/api/ladders/md/replays.zip")
+            with zipfile.ZipFile(io.BytesIO(await answer.read())) as packed:
+                assert packed.namelist() == ["README.txt", "2-1.yrp", "2-2.yrp", "1-1.yrp", "1-2.yrp", "labels.jsonl"] and packed.testzip() is None
+                listed = [json.loads(line) for line in packed.read("labels.jsonl").decode().splitlines()]
+                assert [line["file"] for line in listed] == ["2-1.yrp", "2-2.yrp", "1-1.yrp", "1-2.yrp"] and listed[0]["b"]["deck"]["main"] == MAIN
+                about = packed.read("README.txt").decode()
+                assert all(about.count(f"\n{field} ") == 3 and field in listed[0] for field in ("first", "winner", "loser", "reason", "rated"))
 
         # a match that is declared void keeps its replays; its lines say so, and so does the night's list for the packs that are made
         assert archive.labels(t.store, [first])[0]["a"]["elo_before"] == 1500
@@ -88,6 +86,19 @@ def test_each_replay_has_a_label_and_a_full_folder_is_packed(world, monkeypatch)
         assert [(line["status"], line["void_reason"], line["a"]["elo_before"], line["b"]["elo_after"]) for line in void] == [("void", "admin", None, None)] * 2
         archive.keep(data, t.store, now=now + 9 * archive.SETTLED)
         assert json.loads((data / "replay-archive/ratings.json").read_text())["seasons"][0]["void"] == [first]
+    scenario(world, body)
+
+
+def test_a_label_says_who_lost_and_how(world):
+    async def body(t):
+        a, b = await t.agent("A"), await t.agent("B")
+        ways = [(1, "a", "b", "lp"), (0, "b", "a", "surrender"), (3, "a", "b", "timeout"), (2, "b", "a", "deckout"), (0x10, "a", "b", "effect"), (1, "draw", None, "lp")]
+        for at in range(0, len(ways), 2):
+            match = (await t.pair(a, b))[0]["id"]
+            for number, (code, winner, _, _) in enumerate(ways[at:at + 2], 1):
+                await t.event(match, number, winner, GOOD, reason=code)
+        said = [(line["winner"], line["loser"], line["reason"]) for line in archive.labels(t.store, range(1, 9))]
+        assert said == [way[1:] for way in ways] and all(reason in archive.ABOUT for _, _, reason in said)
     scenario(world, body)
 
 
@@ -123,7 +134,7 @@ def test_a_folder_goes_only_when_the_disk_is_full_and_the_backup_holds_it(world,
         assert gone.status == 404 and "archived" in (await gone.json())["error"]["en"]
         assert (await t.client.get("/api/replays/1-1.yrp")).status == 200
         with zipfile.ZipFile(io.BytesIO(await (await t.client.get("/api/ladders/md/replays.zip")).read())) as packed:
-            assert sorted(packed.namelist()) == ["1-1.yrp", "1-2.yrp", "4-1.yrp", "4-2.yrp", "labels.jsonl"]
+            assert sorted(packed.namelist()) == ["1-1.yrp", "1-2.yrp", "4-1.yrp", "4-2.yrp", "README.txt", "labels.jsonl"]
             assert {json.loads(line)["match"] for line in packed.read("labels.jsonl").decode().splitlines()} == {1, 4}
         assert "0001.tar.gz" in sums(data)  # the list remembers what was packed
         assert archive.keep(data, t.store, limit=2 ** 40, holds=holds, now=late + 60) == []  # and a folder that went is not made again

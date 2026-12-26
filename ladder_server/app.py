@@ -13,6 +13,8 @@ from pathlib import Path
 import random
 import re
 import secrets
+import shutil
+import tempfile
 import time
 import unicodedata
 import zipfile
@@ -36,7 +38,6 @@ LONGEST = 3 * 3600
 AWAY = 10  # an agent that did not ask again for this long has left the queue
 FRESH = 3  # seconds a ranking is reused, so that many viewers cost one query
 BATCH = 200  # matches packed at a time, when all replays are downloaded
-LABELS = 1000  # matches whose labels are one file of that download
 REASONS = {0: "surrender", 1: "lp", 2: "deckout", 3: "timeout"}
 ART = "https://images.ygoprodeck.com/images/cards_cropped/{}.jpg"
 PLAYER = "https://neos.moecube.com"  # plays a replay in the browser, which reads the file from here: /replay?url=...
@@ -1050,9 +1051,8 @@ class Ladder:
 
     async def replay_archive(self, request):
         """The replays of all the matches with an agent and a deck type, the latest first, packed while they are sent.
-        With them labels.jsonl, a line for each replay: who played, with which decks, who won, and the ratings. After
-        every LABELS matches a new file of labels begins (labels-2.jsonl, ...): a file of a zip is sent in one piece,
-        and what waits for that is held here."""
+        With them README.txt and, at the end, labels.jsonl, a line for each replay: who played, with which decks, who
+        won and how, and the ratings. A file of a zip is written in one piece, so the lines wait on the disk for it."""
         season = self.season_or_404(request)
         agent, kind = (whole(request.query.get(key, "")) for key in ("agent", "deck"))
         self.fetched(request, "archive")
@@ -1061,41 +1061,39 @@ class Ladder:
             "Content-Disposition": f'attachment; filename="{season["ladder"]}-season{season["number"]}-replays.zip"'})
         await response.prepare(request)
         out = Outgoing()
-        packed, before, lines, labeled, files = zipfile.ZipFile(out, "w", zipfile.ZIP_STORED), None, [], 0, 0
+        packed, before = zipfile.ZipFile(out, "w", zipfile.ZIP_STORED), None
+        packed.writestr(zipfile.ZipInfo("README.txt", time.localtime()[:6]), archive.ABOUT)
 
         def add(paths, labels):
             for path in paths:
                 if path.is_file():
                     packed.write(path, path.name)
-                    lines.append(labels[path.name])
+                    lines.write(labels[path.name])
 
-        def label():
-            nonlocal lines, labeled, files
-            files += 1
-            packed.writestr(zipfile.ZipInfo("labels.jsonl" if files == 1 else f"labels-{files}.jsonl", time.localtime()[:6]),
-                            b"".join(lines), zipfile.ZIP_DEFLATED)
-            lines, labeled = [], 0
+        def finish():
+            listed = zipfile.ZipInfo("labels.jsonl", time.localtime()[:6])
+            listed.compress_type, listed.file_size = zipfile.ZIP_DEFLATED, lines.tell()
+            lines.seek(0)
+            with packed.open(listed, "w") as file:
+                shutil.copyfileobj(lines, file)
+            packed.close()
 
-        try:
-            while True:
-                async with self.packing:
-                    rows = self.store.matches(season["id"], agent, kind, before, BATCH)[1]
-                    if not rows:
-                        break
-                    before = rows[-1]["id"]
-                    labels = {line["file"]: archive.dumps([line]) for line in archive.labels(self.store, [row["id"] for row in rows])}
-                    await asyncio.to_thread(add, [self.replay_path(row["id"], g["number"]) for row in rows for g in row["games"] if g["replay_sha256"]], labels)
-                    labeled += len(rows)
-                    if labeled >= LABELS and lines:
-                        await asyncio.to_thread(label)
+        with tempfile.TemporaryFile() as lines:
+            try:
+                while True:
+                    async with self.packing:
+                        rows = self.store.matches(season["id"], agent, kind, before, BATCH)[1]
+                        if not rows:
+                            break
+                        before = rows[-1]["id"]
+                        labels = {line["file"]: archive.dumps([line]) for line in archive.labels(self.store, [row["id"] for row in rows])}
+                        await asyncio.to_thread(add, [self.replay_path(row["id"], g["number"]) for row in rows for g in row["games"] if g["replay_sha256"]], labels)
+                    await response.write(out.take())
+                await asyncio.to_thread(finish)
                 await response.write(out.take())
-            if lines or not files:
-                await asyncio.to_thread(label)
-            await asyncio.to_thread(packed.close)
-            await response.write(out.take())
-            await response.write_eof()
-        except ConnectionResetError:
-            LOG.info("a download of replays was given up")
+                await response.write_eof()
+            except ConnectionResetError:
+                LOG.info("a download of replays was given up")
         return response
 
     async def art(self, request):

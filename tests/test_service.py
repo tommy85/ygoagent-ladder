@@ -608,7 +608,7 @@ def test_all_replays_in_one_download(world, monkeypatch):
         for query, wanted in (("", names), (f"?agent={a['entry']}", names), ("?agent=99", [])):
             answer = await t.client.get("/api/ladders/md/replays.zip" + query)
             with zipfile.ZipFile(io.BytesIO(await answer.read())) as archive:
-                assert archive.namelist() == wanted + ["labels.jsonl"] and archive.testzip() is None
+                assert archive.namelist() == ["README.txt", *wanted, "labels.jsonl"] and archive.testzip() is None
                 assert all(archive.read(name) == GOOD and not archive.getinfo(name).flag_bits & 8 for name in wanted)
                 assert [json.loads(line)["file"] for line in archive.read("labels.jsonl").decode().splitlines()] == wanted  # one line a replay
     scenario(world, body)
