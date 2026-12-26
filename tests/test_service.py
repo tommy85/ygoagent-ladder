@@ -1251,6 +1251,10 @@ def test_the_placed_come_first_and_the_administrator_takes_an_agent_off_the_boar
         assert [(x["name"], x["placed"]) for x in (await board())["agents"]] == [("A", True), ("B", True), ("C", False)]
         assert [(await t.get(f"/api/ladders/md/agents/{x['entry']}"))["rank"] for x in (a, b, c)] == [1, 2, None]
         assert {x["agent"]["name"] for x in (await t.get("/api/ladders/md/decks"))["ranks"]} == {"A", "B", "C"}
+        t.store.db.execute("UPDATE entries SET elo=1500 WHERE id IN (?,?)", (a["entry"], b["entry"]))
+        t.ladder.tables.clear()  # with the same Elo, too, the page of an agent gives the rank of the board
+        same = [x["id"] for x in (await board())["agents"][:2]]
+        assert [(await t.get(f"/api/ladders/md/agents/{number}"))["rank"] for number in same] == [1, 2]
         await act(action="off-board", entry=c["entry"])
         seen = await board()
         assert [x["name"] for x in seen["agents"]] == ["A", "B"]

@@ -948,7 +948,7 @@ class Ladder:
         # those with a rank first: who is still being placed has an Elo of a few games, which may be the highest. Who has no
         # rated game has no Elo to stand by. Who stops playing stays, and the decay takes its lead from it in the end; whom
         # the administrator took off the board is not listed
-        for row in self.entries("e.season=? AND e.off IS NULL ORDER BY e.games=0, e.games<?, e.elo DESC", season["id"], PLACED):
+        for row in self.entries("e.season=? AND e.off IS NULL ORDER BY e.games=0, e.games<?, e.elo DESC, e.id", season["id"], PLACED):
             if not row["games"] and row["id"] not in waiting | busy and row["id"] not in unrated:  # it has not played yet
                 continue
             played = results.get(row["id"], {})
@@ -1015,7 +1015,8 @@ class Ladder:
         self.visit(request)
         own, opponents = self.store.breakdown(season["id"], number)
         people = self.people(opponents)
-        better = self.store.one("SELECT COUNT(*) AS n FROM entries WHERE season=? AND games>=? AND elo>? AND off IS NULL", season["id"], PLACED, row["elo"])["n"]
+        better = self.store.one("SELECT COUNT(*) AS n FROM entries WHERE season=? AND games>=? AND (elo, -id)>(?, ?) AND off IS NULL",  # in the order of the board
+                                season["id"], PLACED, row["elo"], -number)["n"]
         _, recent = self.store.matches(season["id"], number, limit=10)
         history = self.store.history(number)
         step = max(1, len(history) // 400)
