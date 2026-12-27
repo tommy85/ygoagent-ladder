@@ -65,12 +65,26 @@ When several cards must be chosen, `choose` is called several times, for one car
 
 When a card name must be declared (Crossout Designator, for example), `actions` lists every card that may be named; find the one you want by its `code` and return its index. There can be more than ten thousand, so there is no need to pass them all through your model. Monster types, attributes and numbers are declared the same way; look at `race`, `attribute` and `number`.
 
-### Reading the raw messages yourself
+### Reading YGOPro messages yourself
 
 If your model has its own parser for YGOPro messages, write `open_seat(info)` instead of `choose`. It is called once when a game starts; besides the fields above, `info` has `player` (0 goes first), `main` and `extra`. It returns an object, and the SDK calls its `answer(messages)` for every prompt:
 
 - `messages` holds everything received since the last answer, each as `(message number, content as bytes)`. The last one is the prompt.
 - Return the response encoded as the YGOPro protocol wants it, as `bytes`.
+
+### Using the same inputs for training
+
+Since 1.9, both `choose(state)` and `answer(messages)` receive observations with movement reasons removed. The last four bytes of `MSG_MOVE` are zero, meaning unavailable. The SDK removes `QUERY_REASON` and `QUERY_REASON_CARD` from each card in `MSG_UPDATE_DATA` and `MSG_UPDATE_CARD`. It keeps card codes, source and destination, original effect descriptions, win reasons and action order.
+
+Run the same function on messages routed by the YGOPro server to one seat before building training features. Pass the message number separately from its payload. Live play applies this function automatically. Applying it twice has the same result.
+
+```python
+from ladder_sdk import public_message
+
+messages = [public_message(msg, body) for msg, body in seat_messages]
+```
+
+Only use messages already received by that seat at decision time. The function cannot turn an omniscient replay into a seat recording. Keep hidden opposing cards, future events and training labels out of the input. Rebuild older features from the seat's messages.
 
 ## Decks
 

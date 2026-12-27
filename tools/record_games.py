@@ -26,7 +26,8 @@ def receive(self, op, payload):
             self.tape = {"goes_first": duel.order(self.assignment)[self.played],
                          "deck": {section: deck[section] for section in ("main", "extra", "side")}, "messages": []}
         if getattr(self, "taped", 0) == number:
-            self.tape["messages"].append(bytes(payload).hex())
+            msg, body = duel.public_message(payload[0], payload[1:])
+            self.tape["messages"].append((bytes([msg]) + body).hex())
     original(self, op, payload)
     if self.played >= number:
         games.append(self.tape)

@@ -8,6 +8,7 @@ import time
 from ._client.netduel import constants as C, protocol as P
 from ._client.netduel.actions import SelectResult
 from ._client.netduel.client import DuelError, NetDuelClient
+from .observation import public_message
 from .text import say
 
 
@@ -126,6 +127,11 @@ class Match:
 
     def _receive(self, op, payload):
         message = payload[0] if op == P.STOC.GAME_MSG and payload else None
+        if message is not None:
+            # Apply the training projection before either the board or
+            # the participant's message reader observes this packet.
+            message, body = public_message(message, payload[1:])
+            payload = bytes([message]) + body
         if message == C.MSG_START:
             self.running = True
         elif message == C.MSG_WIN and not self.running:

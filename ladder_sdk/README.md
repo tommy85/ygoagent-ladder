@@ -65,12 +65,26 @@ Linux 和 macOS 上命令一般叫 `python3`。
 
 要宣言卡名时（例如“抹杀之指名者”），`actions` 列出当时能宣言的每一张卡，用 `code` 找到想宣言的卡，返回它的下标。可选的卡可能上万张，不必逐个送进模型。宣言种族、属性、数字也是选下标，分别看 `race`、`attribute`、`number`。
 
-### 自己解析原始消息
+### 自己解析 YGOPro 消息
 
 如果你的模型自带 YGOPro 消息解析，可以不写 `choose`，改写 `open_seat(info)`。每局开始时调用一次，`info` 在上表的内容之外还有 `player`（0 是先攻）、`main`、`extra`。它返回一个对象，SDK 每次需要回应时调用它的 `answer(messages)`：
 
 - `messages` 是上次回应之后收到的全部消息，每条是 `(消息编号, 内容 bytes)`，最后一条是要回应的询问。
 - 返回按 YGOPro 协议编码的回应，类型是 `bytes`。
+
+### 在训练中使用相同的输入
+
+从 1.9 起，`choose(state)` 与 `answer(messages)` 共用同一套输入处理。SDK 将 `MSG_MOVE` 最后四字节的移动原因置零，从 `MSG_UPDATE_DATA`、`MSG_UPDATE_CARD` 的各张卡中去掉 `QUERY_REASON` 和 `QUERY_REASON_CARD`。零表示未提供。原有的卡号、起止位置、效果描述编号、胜负原因和候选顺序都保留。
+
+请在生成训练特征前，将 YGOPro 服务端已经分发给一个席位的每条消息交给同一个函数。传入的 `body` 不含消息编号。SDK 实战时会自动执行这一步，重复处理结果相同。
+
+```python
+from ladder_sdk import public_message
+
+messages = [public_message(msg, body) for msg, body in seat_messages]
+```
+
+只读取该席位在当前决策前已收到的消息。该函数不负责把全知录像转换成单席录像。对方未公开的手牌、卡组、未来消息和训练标签都不能进入模型输入。使用旧版数据时，请从单席消息重新生成特征。
 
 ## 卡组
 
