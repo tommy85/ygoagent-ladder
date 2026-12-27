@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-ladder-sdk"
+description = "Single-seat YGOPro client and public messages for Agent Ladder"
+dynamic = ["version"]
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = []
+
+[tool.setuptools.dynamic]
+version = {attr = "ladder_sdk.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["ladder_sdk", "ladder_sdk.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+ladder_sdk = ["recorded.json.gz"]

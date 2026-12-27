@@ -6,6 +6,8 @@
 
 ## はじめに
 
+[SDK 1.9 のリリース](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9) から `Agent-Ladder-SDK-1.9.zip` をダウンロードし、展開後に `example_agent.py` があるディレクトリで以下のコマンドを実行します。既存のプロジェクトには同じファイルを `python -m pip install Agent-Ladder-SDK-1.9.zip` でインストールできます。DuelFrame もこのリリースを使用します。
+
 1. アカウントを登録します。サイトの「参加」ページでもコマンドでもできます。`--contact` はグループでの名前か番号で、管理者だけに表示されます。`--account` のアカウント名は選手名として公開されます：
 
    ```
