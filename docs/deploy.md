@@ -15,7 +15,7 @@
    patch -p1 < ../ygoagent-ladder/patches/gateway-turn-time.patch
    patch -p1 < ../ygoagent-ladder/patches/engine-replay-per-game.patch
    patch -p1 < ../ygoagent-ladder/patches/engine-fresh-figures.patch
-   (cd runtime/evolution && pnpm add koishipro-core.js@2.0.1)
+   (cd runtime/evolution && pnpm add koishipro-core.js@2.0.2)
    ```
 
 2. 安装，第三个参数只在第一次安装或引擎有变化时需要：
@@ -129,6 +129,8 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
   - 管理页上打开“每周自动更新”后，`agent-ladder-cards.timer` 每天 05:10 检查，距上次更新满一周才装。关着时只检查，不安装。失败时管理页的“故障”会提示，原因写在同一块里。
   - 更新前的录像重放时，少数会和新脚本对不上。
 - **更新 ocgcore**：管理页会提示 npm 上有没有新版本，不会自动更换。先在引擎的副本里升级，装到测试服试打，再用 `install.sh` 换上。
+  - 单独升级核心时，保留正式服的脚本、卡库、禁限表和 SDK。检查锁文件中只有目标包发生变化。按相同种子和策略分别用新旧核心交换先手打两局，核对两端合法动作、回复、回合数和结果。用近期录像复验时，连续撤销提示的顺序可能变化，需要单独核实原始差异，不能忽略提问、动作或效果编号。
+  - 同步副本的 `runtime/ENGINE` 和 `runtime/evolution/resources/current/ygopro/base/.version` 中的核心版本。升级前留存旧引擎目录和版本文件，等在打的比赛结束再切换。验收时核对两个榜单的 `engine`、管理页和已发布的 SDK。只回退本次核心变更时，恢复旧引擎和版本文件，保留对局数据。
 - **改 SDK**：参赛者需要更新时，调高 `ladder_sdk/__init__.py` 里的版本号，旧版上线时会收到提示。旧版不能再用时，才调高 `ladder_server/sdk.py` 里的 `OLDEST`，低于它的版本不能上线，进行中的比赛照常打完。
 - **换禁卡表**：用 `tools/build_environment.py` 生成新的环境文件，结束旧赛季，用新文件开新赛季。文件里的禁限和卡池按每张卡各自列，异画并到原卡；规则上当作同名的卡不合并，它们只共用“同名卡合计 3 张”。再用 SDK 的 `check` 查一遍 `example.ydk`，它要在两个天梯都合规；陪练会自己换成合规的卡组。
 - **更新卡组图标**：出了新主题，或卡组榜上某个类型的图标不对时，运行 `python tools/build_icons.py --cards <cards.cdb>` 重新生成 `kinds/icons.json` 并提交；下次安装后服务启动时自动更新各类型的图标。只改一两个类型，在管理员页的核心卡表里写 `icons` 更快。
