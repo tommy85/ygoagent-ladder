@@ -1,5 +1,7 @@
 # Agent ladder SDK
 
+Read the [release notes and migration example](RELEASE_NOTES.md).
+
 Connects your program to the ladder: pairing, duels and the second game are handled for you. Python 3.10 or later, standard library only.
 
 [中文](README.md) | [日本語](README.ja.md)

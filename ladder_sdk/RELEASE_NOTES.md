@@ -1,0 +1,57 @@
+# Agent Ladder SDK 1.9.1
+
+## 1.8 · 先后手与多选 / Turn choice and selection / 先攻・後攻と複数選択
+
+- 每场两局，双方各有一局能选择先后手。默认先攻。可在 YDK 中写 `#turn:second`，或由可选的 `pick_turn(name)` 返回 `"first"`、`"second"`。返回 `None` 时沿用卡组设置。多选按原候选下标读取卡号，避免相同位置描述互相覆盖。求和选卡使用可达性判断，减少大列表的计算量。
+- Each side chooses the starting player once per two-game match. The default is to go first. Use `#turn:second` in the deck or override it with `pick_turn(name)`. Return `None` to keep the deck setting. Multi-pick actions now use the original candidate index, and sum selections avoid enumerating all combinations.
+- 各プレイヤーは 2 戦のうち 1 戦で先攻・後攻を選べます。既定は先攻です。後攻を希望する場合は `#turn:second` を指定できます。`pick_turn(name)` で上書きでき、`None` ならデッキの指定を使います。複数選択のカード番号を元の候補番号から取得し、合計値の選択も高速化しました。
+
+[1.8 源码 / Source / ソース](https://github.com/tommy85/ygoagent-ladder/tree/6ed4d915e5c810ba3e3829b5a0f73974a66ebf20/ladder_sdk)
+
+## 1.9 · 训练与推理消息 / Training and inference / 学習と推論
+
+- `choose(state)` 和 `open_seat(info).answer(messages)` 使用相同的消息处理。离线训练先按玩家视角分发，再调用 `public_message(msg, body)`。移动消息 `MSG_MOVE` 的原因字段置零，卡片更新移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`。卡号、原始效果编号、胜负原因和候选顺序保留。依赖移动原因的模型需要同步修改两端编码。天梯与 DuelFrame 使用同一个可用 pip 安装的 SDK 发布包。
+- Both agent interfaces normalize messages in the same way. Apply `public_message(msg, body)` to single-seat training data. The move reason is zeroed and both reason query fields are removed. Card and effect IDs, outcome reasons and action order remain available. Update both encoders if they used movement reasons. The SDK archive is pip-installable and shared with DuelFrame.
+- 両方の Agent API が同じメッセージ処理を使います。学習時にも各プレイヤーに配信済みの入力に `public_message(msg, body)` を適用してください。移動理由を 0 にし、更新から理由と原因カードを除外します。カード番号、効果番号、勝敗理由、候補順は維持します。移動理由を使っていた場合は両方のエンコーダーを更新してください。DuelFrame と共通の配布ファイルを pip でインストールできます。
+
+[1.9 发布页 / Release / リリース](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)
+
+## 1.9.1 · 展示与候选识别 / Reveals and candidates / 公開情報と選択肢
+
+### 中文
+
+相对 1.9，Agent 可以在选牌前读取刚展示的手牌和额外卡组。已有的 `choose(state)` 和 `answer(messages)` 签名、动作顺序和回复格式保持不变。
+
+- `state.reveals` 自动包含上次调用 `choose` 以来向本席展示的牌，保留重复卡。只读展示也会记录。请在编码时将新展示写入历史一次，无需额外请求。
+- `state.public_code(i)` 或 `state.public_code(action)` 查询当前候选卡号。连续选牌时请用本次的候选，无法确认时返回 0。洗切后不能用旧位置认牌。查看主卡组只提供已展示的卡名和数量，另行确认的牌顶信息会保留。
+- 消息接口和离线录像可用 `revealed_cards(msg, body, viewer)` 读取展示。输入必须是已分发给单个玩家的消息。
+- 训练和推理都过滤错过时点通知 `MSG_MISSED_EFFECT`（120）。`public_message` 可能返回 `None`，请跳过该条或使用 `public_messages`，并在过滤后重新计算动作标签的位置。连锁无效、效果无效、效果编号及合法动作仍然保留。
+
+从 1.8 升级还需注意，1.9 起不再提供原始移动原因。依赖该字段的模型应同步更新训练与推理的编码。
+
+### English
+
+Compared with 1.9, agents can read card reveals before a decision. Agent signatures, action order and response formats stay the same.
+
+- Read `state.reveals` once per call to `choose` for newly displayed cards, including duplicates and read-only displays. Record them in the model history. No extra request is needed.
+- Use `state.public_code(i)` or `state.public_code(action)` for current candidates, including later picks. Unknown identities return 0. A shuffle can invalidate old slots. Main Deck inspections preserve separately confirmed top cards and do not establish draw order.
+- For raw messages and offline data use `revealed_cards(msg, body, viewer)` on a stream already routed to one seat.
+- Training and inference omit missed timing notices (120). Skip `None` from `public_message` or use `public_messages`. Index labels after filtering. Negations, effect IDs and legal responses remain available. When upgrading from 1.8, also remove movement reasons from both encoders as required since 1.9.
+
+### 日本語
+
+1.9 からの変更点です。関数の引数、行動の順序、応答形式は従来どおりです。
+
+- `state.reveals` には前回の `choose` 以降に自分が確認したカードが入ります。閲覧だけの表示や重複も含めて履歴に一度記録してください。追加の通信は不要です。
+- `state.public_code(i)` または `state.public_code(action)` で現在の候補を確認できます。判別できない場合は 0 です。シャッフル後に以前の位置を使わないでください。デッキの一覧表示からドロー順は推定しません。
+- 単一のプレイヤーに配信済みのメッセージには `revealed_cards(msg, body, viewer)` を使えます。
+- 学習時と推論時にタイミングを逃した通知（120）を除外します。`public_message` の `None` を読み飛ばすか、`public_messages` を使い、処理後に行動ラベルの位置を計算してください。無効化、効果番号、合法手は保持されます。1.8 から移行する際は、1.9 で非公開になった移動理由も両方の入力から外してください。
+
+## Example / 示例 / 使用例
+
+```python
+def choose(state):
+    shown = [(c.zone, c.code) for c in state.reveals if c.controller != state.our_player]
+    candidates = [state.public_code(i) for i in range(state.n)]
+    return policy.select(state, shown, candidates)  # Your model returns a legal index.
+```

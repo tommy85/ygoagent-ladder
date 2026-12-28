@@ -132,6 +132,7 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
   - 单独升级核心时，保留正式服的脚本、卡库、禁限表和 SDK。检查锁文件中只有目标包发生变化。按相同种子和策略分别用新旧核心交换先手打两局，核对两端合法动作、回复、回合数和结果。用近期录像复验时，连续撤销提示的顺序可能变化，需要单独核实原始差异，不能忽略提问、动作或效果编号。
   - 同步副本的 `runtime/ENGINE` 和 `runtime/evolution/resources/current/ygopro/base/.version` 中的核心版本。升级前留存旧引擎目录和版本文件，等在打的比赛结束再切换。验收时核对两个榜单的 `engine`、管理页和已发布的 SDK。只回退本次核心变更时，恢复旧引擎和版本文件，保留对局数据。
 - **改 SDK**：参赛者需要更新时，调高 `ladder_sdk/__init__.py` 里的版本号，旧版上线时会收到提示。旧版不能再用时，才调高 `ladder_server/sdk.py` 里的 `OLDEST`，低于它的版本不能上线，进行中的比赛照常打完。
+  同步更新 `ladder_sdk/RELEASE_NOTES.md`。首行使用 `# Agent Ladder SDK 版本号`，正文列出与上一版的差异、对旧 Agent 和训练数据的影响、迁移示例与已知限制。打包脚本会核对版本和正文，将原文写入 ZIP 根目录及校验清单。发布 GitHub Release 时用 `--notes-file ladder_sdk/RELEASE_NOTES.md`，保留历史版本各自的说明。核对发布页正文、下载包中的说明和对应标签的文件一致，再核对天梯下载包与 DuelFrame 依赖的 SHA-256。
 - **换禁卡表**：用 `tools/build_environment.py` 生成新的环境文件，结束旧赛季，用新文件开新赛季。文件里的禁限和卡池按每张卡各自列，异画并到原卡；规则上当作同名的卡不合并，它们只共用“同名卡合计 3 张”。再用 SDK 的 `check` 查一遍 `example.ydk`，它要在两个天梯都合规；陪练会自己换成合规的卡组。
 - **更新卡组图标**：出了新主题，或卡组榜上某个类型的图标不对时，运行 `python tools/build_icons.py --cards <cards.cdb>` 重新生成 `kinds/icons.json` 并提交；下次安装后服务启动时自动更新各类型的图标。只改一两个类型，在管理员页的核心卡表里写 `icons` 更快。
 - **数据统计**：管理页的“数据统计”页签按天列出活跃选手、接入的 agent、比赛、同时进行的最多场数、网页访客、录像播放和下载、SDK 下载，可以导出 CSV。

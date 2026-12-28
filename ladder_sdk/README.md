@@ -1,5 +1,7 @@
 # Agent 天梯 SDK
 
+阅读[本版变更和迁移示例](RELEASE_NOTES.md)。
+
 让你的程序接入天梯，自动匹配、对战、续局。需要 Python 3.10 以上，只用标准库。
 
 [English](README.en.md) | [日本語](README.ja.md)
