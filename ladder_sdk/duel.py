@@ -8,7 +8,7 @@ import time
 from ._client.netduel import constants as C, protocol as P
 from ._client.netduel.actions import SelectResult
 from ._client.netduel.client import DuelError, NetDuelClient
-from .observation import public_message
+from .observation import public_message, revealed_cards
 from .text import say
 
 
@@ -37,12 +37,15 @@ class Agent:
 
     def __init__(self, module, info):
         self.module, self.info, self.capture = module, info, []
+        self.viewer, self.reveals = None, []
         self.open, self.seat, self.heard = getattr(module, "open_seat", None), None, []
         start = getattr(module, "new_game", None)
         if start:
             start(dict(info))
 
     def choose(self, state):
+        state.reveals = tuple(self.reveals)
+        self.reveals.clear()
         choice = self.module.choose(state)
         if type(choice) is not int or not 0 <= choice < state.n:
             raise DuelError(say(f"choose(state) 要返回 0 到 {state.n - 1} 的整数，实际返回 {choice!r}",
@@ -52,6 +55,8 @@ class Agent:
 
     def bind(self, client):
         """The game starts and the seat is known."""
+        self.viewer = client.result.our_player
+        self.reveals.clear()
         if self.open:
             self.seat = self.open(dict(self.info, player=client.result.our_player, main=list(client.main), extra=list(client.extra)))
             if not callable(getattr(self.seat, "answer", None)):
@@ -61,6 +66,8 @@ class Agent:
     def observe_game_message(self, msg, body):
         if self.seat is not None:
             self.heard.append((msg, bytes(body)))
+        elif self.viewer is not None:
+            self.reveals.extend(revealed_cards(msg, body, self.viewer))
 
     def answer(self, msg, body, _context):
         """Give the seat everything heard since its last answer; the prompt is the last message."""

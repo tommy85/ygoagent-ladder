@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from ladder_sdk import public_message, public_messages
+from ladder_sdk import public_message, public_messages, revealed_cards
 from ladder_sdk._client.netduel import constants as C
-from ladder_sdk._client.netduel.board import parse_query_segments
+from ladder_sdk._client.netduel.actions import LegalAction
+from ladder_sdk._client.netduel.board import ShadowBoard, parse_query_segments
+from ladder_sdk._client.netduel.policy import DecisionState
 from ladder_sdk.checking import RECORDED
 from ladder_sdk.duel import Match, P
 
@@ -20,6 +22,123 @@ def words(*values):
 
 def segment(flags, *values):
     return words(8 + len(values) * 4, flags, *values)
+
+
+@pytest.mark.parametrize("me", [0, 1])
+@pytest.mark.parametrize("zone,shuffle,prefix", [(2, C.MSG_SHUFFLE_HAND, "oh"), (64, C.MSG_SHUFFLE_EXTRA, "ox")])
+def test_public_code_uses_the_disclosed_slot_not_the_prompt_index(me, zone, shuffle, prefix):
+    sent, calls = [], []
+    def choose(state):
+        assert [a.code for a in state.actions] == [0, 0, 0]
+        assert [a.spec for a in state.actions] == [prefix + s for s in ("3", "1", "2")]
+        got = [state.public_code(a) for a in state.actions]
+        assert [state.public_code(i) for i in range(state.n)] == got
+        calls.append((state, got))
+        return 1
+    assignment = dict(id=1, host="", port=0, code="", games=1, played=0, goes_first=not me,
+                      deck=dict(name="sample", main=[123], extra=[]))
+    match = Match(assignment, SimpleNamespace(choose=choose), SimpleNamespace(cards={}), "test", finished=lambda _: None)
+    match.stream = match.client.stream = SimpleNamespace(send=lambda op, data: sent.append(bytes(data)))
+    match.running = False
+    other = 1-me
+    start = bytes([me, 5]) + struct.pack("<2i4H", 8000, 8000, 40, 3, 40, 3)
+    show = bytes([me, 1, 3]) + b"".join(struct.pack("<I3B", code, other, zone, k)
+                                        for k, code in ((2, 456), (1, 123), (0, 123)))
+    ask = bytes([me, 0, 1, 1, 3]) + b"".join(struct.pack("<I4B", 0, other, zone, i, 8) for i in (2, 0, 1))
+    for msg, data in ((C.MSG_START, start), (C.MSG_NEW_TURN, b"\0"), (C.MSG_SELECT_CARD, ask),
+                      (C.MSG_CONFIRM_CARDS, show), (C.MSG_SELECT_CARD, ask), (shuffle, bytes([other, 3])+bytes(12)),
+                      (C.MSG_SELECT_CARD, ask)):
+        match._receive(P.STOC.GAME_MSG, bytes([msg])+data)
+    assert sent == [bytes([1, 1])]*3
+    assert [v for _, v in calls] == [[0, 0, 0], [456, 123, 123], [0, 0, 0]]
+    # A later update to the shared board does not alter the earlier snapshot.
+    assert [s.public_code(0) for s, _ in calls] == [0, 456, 0]
+    assert [s.reveals for s, _ in calls] == [(), revealed_cards(C.MSG_CONFIRM_CARDS, show, me), ()]
+    assert [card.code for card in calls[1][0].reveals] == [456, 123, 123]
+    assert all(card.zone == ("hand" if zone == 2 else "extra") and card.controller == other
+               for card in calls[1][0].reveals)
+    assert not match.client.board_problems
+
+
+def test_public_code_never_uses_foreign_actions_or_a_hidden_deck_or_unknown_addresses():
+    board = ShadowBoard()
+    board.start(0, [], [])
+    for zone in (C.LOCATION_HAND, C.LOCATION_DECK, C.LOCATION_EXTRA):
+        board.apply(C.MSG_CONFIRM_CARDS, bytes([0, 0, 1])+struct.pack("<I3B", 123, 1, zone, 0))
+    actions = [LegalAction(spec=s) for s in ("ox1", "oh1", "o1", "ox1a", "ox2", "", "h1")]
+    actions += [LegalAction(code=222), LegalAction(finish=True)]
+    def state(msg, viewer=0):
+        return DecisionState(msg, viewer, viewer, actions, board=board)
+    current = state(C.MSG_SELECT_UNSELECT_CARD)
+    assert [current.public_code(a) for a in actions] == [123, 123, 0, 0, 0, 0, 0, 222, 0]
+    assert state(C.MSG_SELECT_CARD, 1).public_code(0) == 0
+    assert state(C.MSG_SELECT_IDLECMD).public_code(0) == 0
+    with pytest.raises(IndexError):
+        current.public_code(-1)
+    with pytest.raises(ValueError):
+        current.public_code(LegalAction(spec="ox1"))
+
+
+def test_ambiguous_spec_stays_hidden_after_one_copy_was_picked():
+    board = ShadowBoard()
+    board.start(0, [], [])
+    board.apply(C.MSG_CONFIRM_CARDS, bytes([0, 1, 1])+struct.pack("<I3B", 123, 1, 64, 0))
+    rows = [LegalAction(spec="ox1"), LegalAction(spec="ox1", code=456)]
+    def state(actions, all_rows):
+        selector = SimpleNamespace(selection=lambda: SimpleNamespace(cards=all_rows))
+        return DecisionState(C.MSG_SELECT_CARD, 0, 0, actions, disclosure=board.disclosure,
+                             extra=dict(selector=selector))
+    a = state(rows, rows)
+    assert [a.public_code(i) for i in range(2)] == [0, 456]
+    assert state(rows[:1], rows).public_code(0) == 0
+    offline = state(rows[:1], rows[:1])
+    board.apply(C.MSG_SHUFFLE_EXTRA, bytes([1, 1])+bytes(4))
+    assert offline.public_code(0) == 123 and not state(rows[:1], rows[:1]).public_code(0)
+
+
+def test_reveals_are_delivered_before_a_yes_no_even_after_shuffling():
+    seen = []
+    def choose(state):
+        seen.append((state.reveals, state.board.disclosure.known_slots(0, 1, 2)))
+        return 0
+    assignment = dict(id=1, host="", port=0, code="", games=1, played=0, goes_first=True,
+                      deck=dict(name="sample", main=[77], extra=[]))
+    match = Match(assignment, SimpleNamespace(choose=choose), SimpleNamespace(cards={}), "test",
+                  finished=lambda _: None)
+    match.stream = match.client.stream = SimpleNamespace(send=lambda *_: None)
+    match.running = False
+    show = bytes([0, 0, 2])+struct.pack("<I3BI3B", 123, 1, 2, 0, 456, 1, 2, 1)
+    ask = (C.MSG_SELECT_YESNO, bytes([0])+words(77*16+1))
+    for msg, body in ((C.MSG_START, bytes([0, 5])+struct.pack("<2i4H", 8000,8000,40,0,40,0)),
+                      (C.MSG_CONFIRM_CARDS, show), (C.MSG_SHUFFLE_HAND, bytes([1, 2])+bytes(8)), ask, ask):
+        match._receive(P.STOC.GAME_MSG, bytes([msg])+body)
+    assert seen == [(((1, 2, 123), (1, 2, 456)), {}), ((), {})]
+
+
+def test_confirmation_visibility_and_complete_message_bounds():
+    own = bytes([1, 0, 1])+struct.pack("<I3B", 77, 1, C.LOCATION_DECK, 0)
+    assert not revealed_cards(C.MSG_CONFIRM_CARDS, own, 0)
+    assert revealed_cards(C.MSG_CONFIRM_CARDS, own, 1)[0].zone == "deck"
+    for msg, zone in ((C.MSG_CONFIRM_DECKTOP, 1), (C.MSG_CONFIRM_EXTRATOP, 64)):
+        top = bytes([1, 2])+struct.pack("<I3BI3B", 123, 1, zone, 3, 0, 1, zone, 4)
+        assert revealed_cards(msg, top, 0) == ((1, zone, 123),)
+        assert not revealed_cards(msg, top[:-1], 0)
+        assert not revealed_cards(msg, top+b'X', 0)
+    assert not revealed_cards(C.MSG_MOVE, own, 1)
+
+
+def test_conflicting_disclosures_retain_names_without_guessing_their_slot():
+    board = ShadowBoard()
+    board.start(0, [], [])
+    body = bytes([0, 0, 3])+struct.pack("<I3BI3BI3B", 123, 1, 2, 0, 456, 1, 2, 0, 789, 1, 2, 1)
+    board.apply(C.MSG_CONFIRM_CARDS, bytes([0, 0, 1])+body[3:10])
+    board.apply(C.MSG_CONFIRM_CARDS, body)
+    state = DecisionState(C.MSG_SELECT_CARD, 0, 0, [LegalAction(spec="oh1"), LegalAction(spec="oh2")], board=board)
+    assert [c.code for c in revealed_cards(C.MSG_CONFIRM_CARDS, body, 0)] == [123, 456, 789]
+    assert [state.public_code(i) for i in range(state.n)] == [0, 789]
+    assert board.disclosure.known_slots(0, 1, 2) == {1: 789}
+    assert board.disclosure.known_counts(0)[1, 2, 123] == 1
+    assert board.disclosure.known_counts(0)[1, 2, 456] == 1
 
 
 def test_move_hides_only_the_reason():

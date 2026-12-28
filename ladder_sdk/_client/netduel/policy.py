@@ -13,7 +13,10 @@ rule as ygoenv's ``GreedyAI``.
 from __future__ import annotations
 
 import random
+from collections import Counter
 from dataclasses import dataclass, field
+
+from . import constants as C
 
 __all__ = [
     "DecisionState",
@@ -51,6 +54,57 @@ class DecisionState:
     disclosure: object = None
     #: 回合方（``board`` 为空时由这里给）
     turn_player: int = 0
+    # Cards displayed since the previous actual call to choose, including
+    # read-only panels. A second pick is a new call, with its own snapshot.
+    reveals: tuple = ()
+
+    def __post_init__(self) -> None:
+        # Snapshot exact, seat-visible bindings at the decision boundary.
+        # The live board is mutable. A later reveal must not name a card
+        # retrospectively on a previously recorded decision.
+        self._shown: dict[str, int] = {}
+        if (self.msg not in (C.MSG_SELECT_CARD, C.MSG_SELECT_UNSELECT_CARD)
+                or self.our_player not in (0, 1) or self.player != self.our_player):
+            return
+        book = self.disclosure
+        if self.board is not None:
+            if getattr(self.board, "our_player", None) != self.our_player:
+                return
+            book = getattr(self.board, "disclosure", None)
+        if book is None:
+            return
+        selector = self.extra.get("selector")
+        selection = selector.selection() if selector is not None else None
+        # Later rounds omit the earlier picks. Duplicate addresses must
+        # remain ambiguous for the entire selection, even after one pick.
+        offered = Counter(a.spec for a in selection.cards if a.spec) if selection else None
+        current = Counter(a.spec for a in self.actions if a.spec)
+        for prefix, zone in (("oh", C.LOCATION_HAND), ("ox", C.LOCATION_EXTRA)):
+            slots = book.known_slots(self.our_player, 1 - self.our_player, zone)
+            for slot, code in slots.items():
+                spec = prefix + str(slot + 1)
+                if (0 <= slot <= 255 and code > 0 and current[spec] == 1
+                        and (offered is None or offered[spec] == 1)):
+                    self._shown[spec] = int(code)
+
+    def public_code(self, action) -> int:
+        """Visible card passcode for a current action or its zero-based index.
+
+        For a masked opposing hand or Extra Deck selection, use only a
+        disclosure still bound to that exact slot. Unknown returns zero.
+        This never changes the legal action, its index, or the wire bytes.
+        """
+        if type(action) is int:
+            if not 0 <= action < self.n:
+                raise IndexError("action index outside the current menu")
+            action = self.actions[action]
+        elif not any(row is action for row in self.actions):
+            raise ValueError("expected an action from this decision")
+        if action.finish or action.msg not in (0, self.msg):
+            return 0
+        if action.code:
+            return int(action.code) & 0x7fffffff
+        return self._shown.get(action.spec, 0)
 
     @property
     def n(self) -> int:

@@ -65,6 +65,19 @@ Linux 和 macOS 上命令一般叫 `python3`。
 
 选多张卡时会连续调用几次 `choose`，每次选一张或选“完成”。
 
+从 1.9.1 起，用 `state.public_code(action)` 或 `state.public_code(i)` 查询本席当前能确认的卡片密码。对方手牌或额外卡组的选牌请求中，原始 `action.code` 可能是 0。若先前的展示仍能确定此候选的位置，查询会返回已展示的卡号。盲选、未展示或已洗切且无法定位时返回 0。不要用上一问的下标或卡组猜测补齐。这个查询不改变候选顺序或原始消息。
+
+```python
+def choose(state):
+    shown = [(c.zone, c.code) for c in state.reveals if c.controller != state.our_player]
+    codes = [state.public_code(i) for i in range(state.n)]
+    return policy.select(state, shown, codes)  # 返回当前动作的下标
+```
+
+`state.reveals` 按顺序列出自上次调用 `choose` 以来本席看到的展示，每张牌一项，同名卡分别保留。比如看完对方手牌后只问是否检索，此时可以用 `c.zone == "hand"` 查看刚展示的牌。额外卡组用 `"extra"`。连续选第二张时，已经展示过的牌不会重复通知，仍可用 `public_code` 查询当前候选。示例中的 `policy.select` 由你的模型提供。
+
+训练和 `answer(messages)` 可以用 `from ladder_sdk import revealed_cards`，按本席消息顺序调用 `revealed_cards(msg, body, player)`，其中 `player` 是自己的席位。即使展示没有动作也要处理。洗切后，旧位置失效。已知牌名和数量可查 `state.board.disclosure.known_counts(state.our_player)`，不能用数量反推出具体位置。
+
 要宣言卡名时（例如“抹杀之指名者”），`actions` 列出当时能宣言的每一张卡，用 `code` 找到想宣言的卡，返回它的下标。可选的卡可能上万张，不必逐个送进模型。宣言种族、属性、数字也是选下标，分别看 `race`、`attribute`、`number`。
 
 ### 自己解析 YGOPro 消息

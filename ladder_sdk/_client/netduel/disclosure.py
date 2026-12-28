@@ -37,6 +37,22 @@ from typing import Mapping
 
 from . import constants as C
 
+
+def confirmation_records(msg: int, body: bytes) -> tuple[tuple[int, int, int, int], ...]:
+    """Decode a complete confirmation as controller, location, slot, code."""
+    if msg not in (C.MSG_CONFIRM_CARDS, C.MSG_CONFIRM_DECKTOP, C.MSG_CONFIRM_EXTRATOP):
+        return ()
+    head = 3 if msg == C.MSG_CONFIRM_CARDS else 2
+    if len(body) < head or body[0] not in (0, 1) or len(body) != head + 7 * body[head-1]:
+        return ()
+    result = []
+    for code, player, zone, slot in struct.iter_unpack("<I3B", body[head:]):
+        if player not in (0, 1):
+            return ()
+        result.append((player, zone, slot, code & 0x7fffffff))
+    return tuple(result)
+
+
 __all__ = [
     "DISCLOSURE_LEDGER_SCHEMA",
     "DISCLOSURE_LEDGER_SCHEMA_KEY",
@@ -1263,22 +1279,7 @@ class DisclosureLedger:
         ``MSG_DECK_TOP`` 故意不接：它只给 controler 与带高位标志的 code，
         凑不出区，而它指的是卡组里的卡。
         """
-        head = 3 if msg == C.MSG_CONFIRM_CARDS else 2
-        if len(body) <= head:
-            return
-        count, offset = body[head - 1], head
-        records = []
-        for _ in range(count):
-            if offset + 7 > len(body):
-                break
-            (code,) = struct.unpack_from("<I", body, offset)
-            records.append((
-                body[offset + 4],
-                body[offset + 5],
-                body[offset + 6],
-                code & 0x7FFFFFFF,
-            ))
-            offset += 7
+        records = confirmation_records(msg, body)
         if not records:
             return
         # single_duel.cpp sends a deck MSG_CONFIRM_CARDS only to body[0],
@@ -1288,7 +1289,20 @@ class DisclosureLedger:
             and records[0][1] == C.LOCATION_DECK
         )
         audience = (1 << int(body[0])) if deck_owner_only else 0b11
+        # A display can establish several names without proving their
+        # positions. Never let a later row win a conflicting slot.
+        names = {}
         for controller, location, sequence, code in records:
+            if code:
+                names.setdefault((controller, location, sequence), set()).add(code)
+        for controller, location, sequence, code in records:
+            if len(names.get((controller, location, sequence), ())) > 1:
+                zone = controller, location
+                for viewer in (0, 1):
+                    if audience & (1 << viewer):
+                        self._slots[viewer].get(zone, {}).pop(sequence, None)
+                        self._fresh[viewer].get(zone, set()).discard(sequence)
+                sequence = None
             self.disclose(
                 controller,
                 location,

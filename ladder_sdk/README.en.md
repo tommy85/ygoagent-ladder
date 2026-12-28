@@ -65,6 +65,19 @@ Main fields of `state`:
 
 When several cards must be chosen, `choose` is called several times, for one card or "finish" each time.
 
+Since 1.9.1, use `state.public_code(action)` or `state.public_code(i)` for the passcode visible to your seat at this decision. For a selection from the opposing hand or Extra Deck, the wire can leave `action.code` at zero. A disclosure still bound to that exact slot supplies the passcode. Unknown, blind and untrackable choices return zero. The lookup leaves the order and raw messages unchanged.
+
+```python
+def choose(state):
+    shown = [(c.zone, c.code) for c in state.reveals if c.controller != state.our_player]
+    codes = [state.public_code(i) for i in range(state.n)]
+    return policy.select(state, shown, codes)  # Return an index in the current menu.
+```
+
+`state.reveals` contains the cards shown since the last call to `choose`, in order, including duplicate copies. Use `c.zone == "hand"` or `c.zone == "extra"` even when the prompt is a yes/no question. On a second pick the same display is not repeated. Use `public_code` for the current choices. Supply your own `policy.select`.
+
+Training readers and `answer(messages)` can import `revealed_cards` from `ladder_sdk` and call `revealed_cards(msg, body, player)` for each message routed to their seat `player`. A hand or Extra Deck shuffle invalidates old positions. `state.board.disclosure.known_counts(state.our_player)` retains known names and counts. Never infer a slot from those counts.
+
 When a card name must be declared (Crossout Designator, for example), `actions` lists every card that may be named; find the one you want by its `code` and return its index. There can be more than ten thousand, so there is no need to pass them all through your model. Monster types, attributes and numbers are declared the same way; look at `race`, `attribute` and `number`.
 
 ### Reading YGOPro messages yourself

@@ -5,8 +5,33 @@ omniscient game recording into that seat's observation.
 """
 
 import struct
+from typing import NamedTuple
 
 from ._client.netduel import constants as C
+from ._client.netduel.disclosure import confirmation_records
+
+
+class RevealedCard(NamedTuple):
+    """A card at the moment of disclosure. Its old slot can expire."""
+    controller: int
+    location: int
+    code: int
+
+    @property
+    def zone(self) -> str:
+        return {C.LOCATION_DECK: "deck", C.LOCATION_HAND: "hand", C.LOCATION_EXTRA: "extra",
+                C.LOCATION_MZONE: "monster", C.LOCATION_SZONE: "spell_trap", C.LOCATION_GRAVE: "grave",
+                C.LOCATION_REMOVED: "banished"}.get(self.location, "other")
+
+
+def revealed_cards(msg: int, body: bytes, viewer: int) -> tuple[RevealedCard, ...]:
+    """Reveals in a message already routed to one seat, in display order."""
+    if viewer not in (0, 1):
+        raise ValueError("expected a seat number")
+    rows = confirmation_records(msg, body)
+    if msg == C.MSG_CONFIRM_CARDS and rows and rows[0][1] == C.LOCATION_DECK and body[0] != viewer:
+        return ()
+    return tuple(RevealedCard(p, z, code) for p, z, _, code in rows if code)
 
 _REASONS = C.QUERY_REASON | C.QUERY_REASON_CARD
 _BEFORE = C.QUERY_REASON - 1  # one uint32 per lower bit, in bit order

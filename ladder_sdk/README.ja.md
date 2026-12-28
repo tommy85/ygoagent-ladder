@@ -65,6 +65,19 @@ Linux と macOS ではコマンド名が `python3` のことが多いです。
 
 複数のカードを選ぶときは `choose` が続けて呼ばれ、毎回 1 枚か「完了」を選びます。
 
+1.9.1 以降では、`state.public_code(action)` または `state.public_code(i)` で、この選択時点で自分が確認できるカード番号を取得できます。相手の手札やエクストラデッキから選ぶ場合、元の `action.code` が 0 でも、公開済みのカードと位置の対応が確定していればその番号を返します。未公開、裏向きのブラインド選択、シャッフル後に位置が分からない場合は 0 を返します。候補の順序と元のメッセージは変わりません。
+
+```python
+def choose(state):
+    shown = [(c.zone, c.code) for c in state.reveals if c.controller != state.our_player]
+    codes = [state.public_code(i) for i in range(state.n)]
+    return policy.select(state, shown, codes)  # 現在の候補の番号を返します。
+```
+
+`state.reveals` は前回の `choose` から公開されたカードを順に含みます。同名のカードも 1 枚ずつ記録します。はい・いいえの質問でも、手札は `c.zone == "hand"`、エクストラデッキは `c.zone == "extra"` で確認できます。2 枚目の選択では同じ公開を繰り返しません。現在の候補には `public_code` を使います。`policy.select` は自分で用意してください。
+
+学習時と `answer(messages)` では `ladder_sdk` から `revealed_cards` を読み込み、自分の席 `player` に届いたメッセージごとに `revealed_cards(msg, body, player)` を呼べます。シャッフルすると以前の位置は無効になります。`state.board.disclosure.known_counts(state.our_player)` で既知のカード名と枚数を確認できますが、枚数から位置を推測しないでください。
+
 カード名を宣言するとき（「抹殺の指名者」など）は、宣言できるカードがすべて `actions` に並びます。`code` で目的のカードを探し、その番号を返してください。1 万枚を超えることもあるので、全部をモデルに通す必要はありません。種族、属性、数字の宣言も同じで、`race`、`attribute`、`number` を見ます。
 
 ### YGOPro のメッセージを自分で読む
