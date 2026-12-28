@@ -101,7 +101,7 @@ outside() { (cd "$fetched" && as_ladder env HOME="$fetched" GIT_TERMINAL_PROMPT=
 get_library() { rm -rf "$fetched/library" && outside git clone -q --depth 1 "$library" library; }
 get_new() {
     rm -rf "$fetched/new" && outside git clone -q --depth 1 --filter=blob:none --sparse "$new" new \
-        && outside git -C new sparse-checkout set --no-cone '/script/*.lua'
+        && outside git -C new sparse-checkout set --no-cone '/script/*.lua' '/*.cdb'
 }
 thrice() { "$@" || { sleep 60; "$@"; } || { sleep 60; "$@"; }; }  # a transfer breaks off now and then
 thrice get_library || fail "could not fetch $library"
@@ -115,6 +115,17 @@ cp "$fetched/cards.cdb" "$work/base/"
 chmod -R a+rX "$work/base"
 count=$(find "$work/base/script" -name 'c*.lua' | wc -l) rows=$(as_ladder sqlite3 -readonly "$work/base/cards.cdb" 'SELECT COUNT(*) FROM datas' || echo 0)
 [ "$count" -gt 13000 ] && [ "$rows" -gt 15000 ] || fail "an incomplete download: $count scripts, $rows cards"
+# A newly released card can already be in the season pool while its
+# script still has a temporary number. Never add a card to the pool.
+as_ladder python3 -I "$here/tools/released_scripts.py" --cards "$work/base/cards.cdb" \
+    --scripts "$work/base/script" --pre "$fetched/new" "$here"/environments/*.json >"$work/released" \
+    || fail "could not check released card scripts"
+while read -r source target; do
+    [[ $source =~ ^[1-9][0-9]{8}$ && $target =~ ^[1-9][0-9]{0,7}$ ]] || fail "invalid release mapping"
+    [ ! -e "$work/base/script/c$target.lua" ] || fail "conflicting release mapping"
+    cp -- "$work/base/script/c$source.lua" "$work/base/script/c$target.lua"
+    echo "released script $source -> $target"
+done <"$work/released"
 last() { outside git -C "$1" log -1 --format="$2" --abbrev=8; }
 scripts="$(last library %h)+$(last new %h) ($({ last library %cs; last new %cs; } | sort | tail -1))"
 cards=$(date -d "$(grep -i '^last-modified:' "$fetched/headers" | tail -1 | cut -d: -f2-)" +%F)

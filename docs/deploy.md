@@ -123,6 +123,7 @@ sudo TEST=1 ROOMS=2 bash deploy/install.sh 公网IP ygo-model-duel-server目录 
 - **退回旧版**：退到没有陪练和故障检查的版本（`473908e` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-windbot.service agent-ladder-watch.timer`，否则这两个服务会反复报错。退到没有自动更新脚本的版本（`9481cb1` 及以前）前，先运行 `sudo systemctl disable --now agent-ladder-cards.timer agent-ladder-cards.path`，否则旧的更新脚本每天会停一次服，把卡片脚本换回以前的来源。数据库不用改。
 - **更新脚本和卡片**：在管理页的“卡片脚本和引擎”里点“检查并更新”，或者在虚机上运行 `sudo -u ladder touch /var/lib/agent-ladder/ladder/UPDATE_CARDS`，两者一样，都由系统服务执行，ssh 断开也不影响；过程看 `journalctl -u agent-ladder-cards`。
   - 脚本取自 MyCard 正式服的脚本库 [ygopro-scripts-888](https://code.moenext.com/mycard/ygopro-scripts-888)，再叠上先行卡仓库 [pre-release-database-cdb](https://code.moenext.com/mycard/pre-release-database-cdb) 的脚本，两边都有时以后者为准。播放录像的 Neos 用的是同一套。需要虚机上有 `git`。
+  - 已进入正式卡库和本赛季卡池的卡，如果脚本仍用先行编号，`tools/released_scripts.py` 会核对全部规则字段、效果正文和 16 个提示字符串。仅对唯一对应、通过 `GetID()` 取得自身编号、未写死先行编号的脚本，按正式卡号增加一份原文副本。已有正式脚本优先。不会把先行卡库并入正式卡库，也不会扩充卡池。服务日志中可按 `released script` 查对应关系。
   - 先下载和检查，这时天梯照常运行：每张卡的脚本都要能加载，最近 200 局录像重放时不能有新出现的脚本错误，走法和现用脚本不同的不能超过四分之一。通过后才暂停匹配，等进行中的比赛打完，换上并重启，重启约半分钟。没有变化就不重启。换上后有服务起不来时，自动退回原来的脚本。
   - 更新中途断电或进程被杀掉时，现用的脚本要么全是旧的，要么全是新的。下一次运行（开机 5 分钟后，或每天 05:10）先看服务能不能正常运行：能就留用现在这套，不能就换回旧的，然后恢复匹配。更新时的暂停在管理页上不能手动恢复，超过两小时才可以。
   - 管理页上打开“每周自动更新”后，`agent-ladder-cards.timer` 每天 05:10 检查，距上次更新满一周才装。关着时只检查，不安装。失败时管理页的“故障”会提示，原因写在同一块里。
