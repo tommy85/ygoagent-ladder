@@ -141,6 +141,20 @@ def test_conflicting_disclosures_retain_names_without_guessing_their_slot():
     assert board.disclosure.known_counts(0)[1, 2, 456] == 1
 
 
+def test_inspecting_the_main_deck_does_not_reorder_a_confirmed_top():
+    board = ShadowBoard()
+    board.start(0, [456, 123, 123], [])
+    board.apply(C.MSG_CONFIRM_DECKTOP, bytes([0, 1])+struct.pack("<I3B", 456, 0, 1, 0))
+    show = bytes([0, 0, 3])+struct.pack("<I3BI3BI3B", 123, 0, 1, 0, 123, 0, 1, 1, 456, 0, 1, 2)
+    board.apply(C.MSG_CONFIRM_CARDS, show)
+    board.apply(C.MSG_CONFIRM_CARDS, show)
+    assert board.disclosure.known_slots(0, 0, 1) == {0: 456}
+    assert board.disclosure.known_counts(0)[0, 1, 123] == 2
+    assert board.disclosure.known_counts(1)[0, 1, 123] == 0
+    assert len(revealed_cards(C.MSG_CONFIRM_CARDS, show, 0)) == 3
+    assert not revealed_cards(C.MSG_CONFIRM_CARDS, show, 1)
+
+
 def test_move_hides_only_the_reason():
     head = words(123, 0x01000400, 0x01001000)
     for why in (0, 0x1042, 0x10000008, 0xffffffff):

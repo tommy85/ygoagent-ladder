@@ -1289,6 +1289,15 @@ class DisclosureLedger:
             and records[0][1] == C.LOCATION_DECK
         )
         audience = (1 << int(body[0])) if deck_owner_only else 0b11
+        # An ordinary inspection of the main deck presents a group, not
+        # its physical draw order. Preserve previously established top
+        # cards and raise only the count of each explicitly shown name.
+        if deck_owner_only and all(z == C.LOCATION_DECK for _, z, _, _ in records):
+            counts = self._viewer_counts[body[0]]
+            shown = Counter((p, z, code) for p, z, _, code in set(records) if code)
+            for key, count in shown.items():
+                counts[key] = max(int(counts.get(key, 0)), count)
+            return
         # A display can establish several names without proving their
         # positions. Never let a later row win a conflicting slot.
         names = {}
