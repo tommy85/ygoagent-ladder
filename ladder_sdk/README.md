@@ -6,7 +6,7 @@
 
 ## 开始
 
-从 [SDK 1.9 发布页](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9) 下载 `Agent-Ladder-SDK-1.9.zip`。解压后在含 `example_agent.py` 的目录运行以下命令。已有项目也可以用 `python -m pip install Agent-Ladder-SDK-1.9.zip` 安装同一份代码。DuelFrame 使用此发布包。
+从 [SDK 1.9.1 发布页](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1) 下载 `Agent-Ladder-SDK-1.9.1.zip`。解压后在含 `example_agent.py` 的目录运行以下命令。已有项目也可以用 `python -m pip install Agent-Ladder-SDK-1.9.1.zip` 安装同一份代码。DuelFrame 使用此发布包。
 
 1. 注册账号。网页“接入”页或命令行都可以，`--contact` 填你在群里的昵称或号码，只有管理员能看到；`--account` 的账号名会作为选手名显示在榜上：
 
@@ -80,10 +80,12 @@ Linux 和 macOS 上命令一般叫 `python3`。
 
 请在生成训练特征前，将 YGOPro 服务端已经分发给一个席位的每条消息交给同一个函数。传入的 `body` 不含消息编号。SDK 实战时会自动执行这一步，重复处理结果相同。
 
-```python
-from ladder_sdk import public_message
+从 1.9.1 起，SDK 还会过滤仅供玩家查看的错过时点通知 `MSG_MISSED_EFFECT`（120）。发动无效、效果无效、连锁结算和合法动作仍然保留。单条调用 `public_message` 时请跳过返回的 `None`。批量训练可用下面的函数，并在过滤后为动作标签建立消息索引。
 
-messages = [public_message(msg, body) for msg, body in seat_messages]
+```python
+from ladder_sdk import public_messages
+
+messages = list(public_messages(seat_messages))
 ```
 
 只读取该席位在当前决策前已收到的消息。该函数不负责把全知录像转换成单席录像。对方未公开的手牌、卡组、未来消息和训练标签都不能进入模型输入。使用旧版数据时，请从单席消息重新生成特征。

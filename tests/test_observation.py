@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ladder_sdk import public_message
+from ladder_sdk import public_message, public_messages
 from ladder_sdk._client.netduel import constants as C
 from ladder_sdk._client.netduel.board import parse_query_segments
 from ladder_sdk.checking import RECORDED
@@ -30,6 +30,18 @@ def test_move_hides_only_the_reason():
                 C.MSG_SELECT_EFFECTYN, C.MSG_SELECT_OPTION, C.MSG_SELECT_IDLECMD, C.MSG_SELECT_BATTLECMD):
         body = bytes(range(17))
         assert public_message(msg, body) == (msg, body)
+
+
+def test_missed_notice_is_not_an_action_or_a_chain_outcome():
+    missed = C.MSG_MISSED_EFFECT, bytes.fromhex("00100005748fc102")
+    retained = [(C.MSG_CHAIN_NEGATED, b"\x01"), (C.MSG_CHAIN_DISABLED, b"\x02"),
+                (C.MSG_CHAIN_SOLVED, b"\x01"), (C.MSG_CHAIN_END, b""),
+                (C.MSG_HINT, bytes.fromhex("0800a3a95705")),
+                (C.MSG_SELECT_YESNO, b"\x00" + words(42))]
+    assert public_message(*missed) is None
+    packets = [missed, *retained[:2], missed, *retained[2:], missed]
+    assert list(public_messages(iter(packets))) == retained
+    assert list(public_messages(public_messages(packets))) == retained
 
 
 @pytest.mark.parametrize("mask", [0, C.QUERY_REASON, C.QUERY_REASON_CARD, C.QUERY_REASON | C.QUERY_REASON_CARD])
@@ -90,13 +102,15 @@ def test_training_matches_the_board_path_and_raw_path(raw):
     messages = [
         (C.MSG_START, bytes([0, 5]) + struct.pack("<2i4H", 8000, 8000, 40, 0, 40, 0)),
         (C.MSG_NEW_TURN, bytes([0])),
+        (C.MSG_MISSED_EFFECT, bytes.fromhex("00100005748fc102")),
         (C.MSG_MOVE, words(44, 0x08000100, 0x01000400, 0x801)),
         (C.MSG_UPDATE_CARD, bytes([0, 4, 0]) + segment(C.QUERY_CODE | C.QUERY_REASON, 44, 0x801)),
         (C.MSG_SELECT_YESNO, bytes([0]) + words(44 * 16 + 3)),
     ]
     for msg, body in messages:
         match._receive(P.STOC.GAME_MSG, bytes([msg]) + body)
-    expected = [public_message(*pair) for pair in messages]
+    expected = list(public_messages(messages))
+    assert all(msg != C.MSG_MISSED_EFFECT for msg, _ in expected)
     assert (decisions[0] if raw else seen) == expected
     assert sent == [words(1)]
 

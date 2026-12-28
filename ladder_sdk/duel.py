@@ -130,7 +130,10 @@ class Match:
         if message is not None:
             # Apply the training projection before either the board or
             # the participant's message reader observes this packet.
-            message, body = public_message(message, payload[1:])
+            pair = public_message(message, payload[1:])
+            if pair is None:
+                return
+            message, body = pair
             payload = bytes([message]) + body
         if message == C.MSG_START:
             self.running = True

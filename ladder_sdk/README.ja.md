@@ -6,7 +6,7 @@
 
 ## はじめに
 
-[SDK 1.9 のリリース](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9) から `Agent-Ladder-SDK-1.9.zip` をダウンロードし、展開後に `example_agent.py` があるディレクトリで以下のコマンドを実行します。既存のプロジェクトには同じファイルを `python -m pip install Agent-Ladder-SDK-1.9.zip` でインストールできます。DuelFrame もこのリリースを使用します。
+[SDK 1.9.1 のリリース](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1) から `Agent-Ladder-SDK-1.9.1.zip` をダウンロードし、展開後に `example_agent.py` があるディレクトリで以下のコマンドを実行します。既存のプロジェクトには同じファイルを `python -m pip install Agent-Ladder-SDK-1.9.1.zip` でインストールできます。DuelFrame もこのリリースを使用します。
 
 1. アカウントを登録します。サイトの「参加」ページでもコマンドでもできます。`--contact` はグループでの名前か番号で、管理者だけに表示されます。`--account` のアカウント名は選手名として公開されます：
 
@@ -80,10 +80,12 @@ YGOPro のメッセージを自前で解析するモデルなら、`choose` の�
 
 学習用の特徴量を作る前に、YGOPro サーバーがその席に配信したメッセージを次の関数に通してください。`body` にメッセージ番号は含めません。対戦時には SDK が同じ処理を行います。繰り返し実行しても結果は同じです。
 
-```python
-from ladder_sdk import public_message
+1.9.1 以降は、表示用の「タイミングを逃した」通知 `MSG_MISSED_EFFECT`（120）も除外します。発動の無効、効果の無効、チェーン処理、合法手は残ります。`public_message` を 1 件ずつ呼び出す場合は `None` を読み飛ばしてください。学習では以下の関数を使い、処理後のメッセージ列に対して行動ラベルの位置を付けてください。
 
-messages = [public_message(msg, body) for msg, body in seat_messages]
+```python
+from ladder_sdk import public_messages
+
+messages = list(public_messages(seat_messages))
 ```
 
 判断時点までにその席が受信した情報だけを使ってください。この関数には全情報を含むリプレイを一人分の視点に変換する機能はありません。相手の非公開情報、将来のイベント、正解ラベルは入力に含めません。旧版の特徴量は各席のメッセージから作り直してください。

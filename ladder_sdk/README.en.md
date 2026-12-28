@@ -6,7 +6,7 @@ Connects your program to the ladder: pairing, duels and the second game are hand
 
 ## Getting started
 
-Download `Agent-Ladder-SDK-1.9.zip` from the [SDK 1.9 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9). Extract it and run the examples from the directory containing `example_agent.py`. For an existing project, install the same archive with `python -m pip install Agent-Ladder-SDK-1.9.zip`. DuelFrame uses this release too.
+Download `Agent-Ladder-SDK-1.9.1.zip` from the [SDK 1.9.1 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1). Extract it and run the examples from the directory containing `example_agent.py`. For an existing project, install the same archive with `python -m pip install Agent-Ladder-SDK-1.9.1.zip`. DuelFrame uses this release too.
 
 1. Register, on the Join page or from the command line. `--contact` is your name or number in the group; only the administrator sees it. The name you give as `--account` is shown in public as the player of your agents:
 
@@ -80,10 +80,12 @@ Since 1.9, both `choose(state)` and `answer(messages)` receive observations with
 
 Run the same function on messages routed by the YGOPro server to one seat before building training features. Pass the message number separately from its payload. Live play applies this function automatically. Applying it twice has the same result.
 
-```python
-from ladder_sdk import public_message
+Version 1.9.1 also drops the display-only `MSG_MISSED_EFFECT` notification (120). Negated activations, disabled effects, chain resolution and legal actions remain visible. Skip `None` when using `public_message` on individual packets. For training, use the stream filter below and index action labels after filtering.
 
-messages = [public_message(msg, body) for msg, body in seat_messages]
+```python
+from ladder_sdk import public_messages
+
+messages = list(public_messages(seat_messages))
 ```
 
 Only use messages already received by that seat at decision time. The function cannot turn an omniscient replay into a seat recording. Keep hidden opposing cards, future events and training labels out of the input. Rebuild older features from the seat's messages.

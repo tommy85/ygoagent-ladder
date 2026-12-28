@@ -47,12 +47,15 @@ def _query(body, header):
     return bytes(result)
 
 
-def public_message(msg: int, body: bytes) -> tuple[int, bytes]:
+def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     """Normalize a routed (message id, payload) pair for SDK 1.9.
 
     Used by both SDK interfaces. Offline readers should call this before
-    tracking cards or building history. Reapplying it is safe.
+    tracking cards or building history. A display-only missed-trigger
+    notice returns None. Reapplying the filter to retained pairs is safe.
     """
+    if msg == C.MSG_MISSED_EFFECT:
+        return None
     body = bytes(body)
     if msg == C.MSG_MOVE:
         if len(body) != 16:
@@ -65,3 +68,11 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes]:
     elif msg == C.MSG_UPDATE_CARD:
         body = _query(body, 3)
     return msg, body
+
+
+def public_messages(packets):
+    """Yield model-visible messages for one seat. Index labels after this step."""
+    for msg, body in packets:
+        projected = public_message(msg, body)
+        if projected is not None:
+            yield projected
