@@ -412,6 +412,26 @@ def test_position_guards_survive_multiple_questions_and_reprojection(owner):
         assert list(public_messages(expected)) == expected
 
 
+@pytest.mark.parametrize("owner", [0,1])
+def test_a_previous_return_keeps_its_first_shuffle_across_decisions(owner):
+    """One continuous history per game, even if open_seat is fed in chunks."""
+    back = C.MSG_MOVE, struct.pack("<I8BI",0,owner,C.LOCATION_REMOVED,0,5,owner,C.LOCATION_DECK,31,10,0)
+    ask = C.MSG_SELECT_YESNO, bytes([1-owner])+words(0)
+    show = main_group(owner,[9,2,2],[19,11,7])
+    ordered = main_group(owner,[2,2,9],[0,1,2])
+    omitted = C.MSG_RANDOM_SELECTED, bytes([1-owner,1,owner,C.LOCATION_DECK,19,8])
+    shuffled, *transfer = search_packets(owner)
+    chunks = [[back,ask], [ask], [show,omitted,shuffled,*transfer,ask], [shuffled,*transfer,ask]]
+    expected = [[back,ask], [ask], [ordered,shuffled,*transfer,ask], [*transfer,ask]]
+    history = SeatHistory()
+    for chunk, want in zip(chunks,expected):
+        assert [out for kind,body in chunk for out in history.feed(kind,body)] == want
+    assert not history.finish()
+    assert list(public_messages(sum(chunks,[]))) == sum(expected,[])
+    # Starting at the last decision loses the preceding order evidence.
+    assert list(public_messages(chunks[2])) == [ordered,*transfer,ask]
+
+
 @pytest.mark.parametrize("mask", [0, C.QUERY_REASON, C.QUERY_REASON_CARD, C.QUERY_REASON | C.QUERY_REASON_CARD])
 @pytest.mark.parametrize("msg,header", [(C.MSG_UPDATE_DATA, bytes([1, 2])), (C.MSG_UPDATE_CARD, bytes([0, 4, 3]))])
 def test_variable_updates_keep_every_other_field(mask, msg, header):
