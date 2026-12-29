@@ -97,6 +97,8 @@ For model history, pass the complete ordered stream for one seat to `public_mess
 
 SDK 1.9.1 omits random selection (81) and missed timing (120). Unordered main-deck groups (31) are sorted by public card code and renumbered for display. Duplicate copies remain separate. Top reveals (30), other zones and legal menus keep their order.
 
+For attack targets the SDK clears rollback flag 2 in `MSG_SELECT_CARD`. Target positions, order and response indices are unchanged. Other cancellations, declining an optional effect and battle replay prompts remain available. Exclude recorded attack rollbacks from the training labels for this decision.
+
 If the opponent shows A, A and B, then takes one blind, `state.reveals` contains three `deck` entries. A separate confirmation of the result adds a `hand` entry. Movement alone does not identify a hidden card.
 
 When the same deck is shuffled on both sides of a single transfer to its owner’s hand, model history keeps the last deck shuffle if no order was known and no other operation intervened. Associated hand refreshes and hand shuffles retain their order. The SDK board invalidates positions at each shuffle. Draws, other moves, new reveals and decisions separate the operations.

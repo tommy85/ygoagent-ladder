@@ -78,6 +78,9 @@ class Agent:
             raise DuelError(say(f"answer(messages) 要返回回复的 bytes，实际返回 {response!r}",
                                 f"answer(messages) must return the response as bytes, not {response!r}",
                                 f"answer(messages) は応答を bytes で返してください（実際は {response!r}）"))
+        if msg == C.MSG_SELECT_CARD and len(body) >= 2 and body[1] == 0 and response.startswith(b"\xff"*4):
+            raise DuelError(say("这次选卡不能取消", "This card selection cannot be cancelled",
+                                "このカード選択はキャンセルできません"))
         return SelectResult(msg, body[0], auto_response=response)
 
     def on_duel_end(self, result):

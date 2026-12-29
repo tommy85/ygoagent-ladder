@@ -430,6 +430,74 @@ def test_training_matches_the_board_path_and_raw_path(raw):
     assert sent == [words(1)]
 
 
+@pytest.mark.parametrize("me", [0,1])
+@pytest.mark.parametrize("raw", [False,True])
+def test_attack_target_order_and_reply_match_with_or_without_command_rollback(me, raw):
+    other = 1-me
+    rows = b"".join(struct.pack("<I4B",0,other,C.LOCATION_MZONE,z,4) for z in (2,6))
+    ask = bytes([me,2,1,1,2])+rows
+    committed = bytes([me,0,1,1,2])+rows
+    control = [(C.MSG_START,bytes([me,5])+struct.pack("<2i4H",8000,8000,40,0,40,0)),
+               (C.MSG_NEW_TURN,bytes([me])), (C.MSG_HINT,bytes([3,me])+words(549))]
+    expected = control + [(C.MSG_SELECT_CARD,committed)]
+    for body in (ask,committed):
+        sent,received = [],[]
+        class Seat:
+            def answer(self, messages):
+                received.append(messages)
+                return bytes([1,1])
+        def choose(state):
+            received.append([a.spec for a in state.actions])
+            return 1
+        module = SimpleNamespace(open_seat=lambda info:Seat()) if raw else SimpleNamespace(choose=choose)
+        assignment = dict(id=1,host="",port=0,code="",games=1,played=0,goes_first=not me,
+                          deck=dict(name="test",main=[1],extra=[]))
+        match = Match(assignment,module,SimpleNamespace(cards={}),"test")
+        match.stream = match.client.stream = SimpleNamespace(send=lambda op,data:sent.append(bytes(data)))
+        match.running = False
+        inputs = control+[(C.MSG_SELECT_CARD,body)]
+        assert list(public_messages(inputs)) == expected
+        for msg,data in inputs:
+            match._receive(P.STOC.GAME_MSG,bytes([msg])+data)
+        assert received == [expected if raw else ["om3","om7"]]
+        assert sent == [bytes([1,1])]
+
+
+@pytest.mark.parametrize("response", [b"\xff"*4, b"\xff"*4 + bytes(60)])
+def test_raw_response_cannot_roll_back_a_committed_attack(response):
+    from ladder_sdk.duel import DuelError
+    for flag in (0,1,2):
+        sent = []
+        module = SimpleNamespace(open_seat=lambda info:SimpleNamespace(answer=lambda messages:response))
+        assignment = dict(id=1,host="",port=0,code="",games=1,played=0,goes_first=True,
+                          deck=dict(name="test",main=[1],extra=[]))
+        match = Match(assignment,module,SimpleNamespace(cards={}),"test")
+        match.stream = match.client.stream = SimpleNamespace(send=lambda op,data:sent.append(bytes(data)))
+        match.running = False
+        match._receive(P.STOC.GAME_MSG,bytes([C.MSG_START,0,5])+struct.pack("<2i4H",8000,8000,40,0,40,0))
+        ask = bytes([C.MSG_SELECT_CARD,0,flag,1,1,1])+struct.pack("<I4B",0,1,4,2,1)
+        if flag == 1:
+            match._receive(P.STOC.GAME_MSG,ask)
+            assert sent == [response]
+        else:
+            with pytest.raises(DuelError):
+                match._receive(P.STOC.GAME_MSG,ask)
+            assert not sent
+
+
+def test_command_rollback_is_specific_to_one_opposing_monster():
+    row = struct.pack("<I4B",0,1,C.LOCATION_MZONE,6,8)
+    ask = bytes([0,2,1,1,1])+row
+    assert public_message(C.MSG_SELECT_CARD,ask)[1] == bytes([0,0,1,1,1])+row
+    for pos,value in ((0,2),(1,1),(1,3),(2,0),(3,2),(4,0),(4,2),(9,0),(10,C.LOCATION_HAND),(11,7)):
+        data = ask[:pos]+bytes([value])+ask[pos+1:]
+        assert public_message(C.MSG_SELECT_CARD,data) == (C.MSG_SELECT_CARD,data)
+    for msg in (C.MSG_SELECT_TRIBUTE,C.MSG_SELECT_UNSELECT_CARD):
+        assert public_message(msg,ask) == (msg,ask)
+    replay = (C.MSG_SELECT_YESNO,bytes([0])+words(30))
+    assert public_message(*replay) == replay
+
+
 def test_every_packaged_example_is_already_normalized():
     for game in json.loads(gzip.decompress(RECORDED.read_bytes())):
         for text in game["messages"]:

@@ -90,6 +90,19 @@ def _deck_group(body: bytes) -> bytes:
                                for i, code in enumerate(codes))
 
 
+def _attack_target(body: bytes) -> bytes:
+    """Commit a declared attack. The core reserves flag 2 for its rollback."""
+    if (len(body) < 5 or body[0] > 1 or body[1:4] != b"\x02\x01\x01"
+            or not body[4] or len(body) != 5 + 8 * body[4]):
+        return body
+    for i in range(5, len(body), 8):
+        if body[i+4] != 1-body[0] or body[i+5] != C.LOCATION_MZONE or body[i+6] >= 7:
+            return body
+    # Ordinary selection cancellation uses flag 1. A battle replay is
+    # its own yes/no question. Neither is an attack command rollback.
+    return body[:1] + b"\0" + body[2:]
+
+
 def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     """Normalize a routed (message id, payload) pair for SDK 1.9.
 
@@ -105,6 +118,8 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     body = bytes(body)
     if msg == C.MSG_CONFIRM_CARDS:
         body = _deck_group(body)
+    elif msg == C.MSG_SELECT_CARD:
+        body = _attack_target(body)
     elif msg == C.MSG_MOVE:
         if len(body) != 16:
             raise ValueError("expected a 16-byte MOVE payload")
