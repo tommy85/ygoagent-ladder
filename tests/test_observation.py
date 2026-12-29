@@ -300,6 +300,58 @@ def test_board_invalidates_deck_immediately_and_raw_seat_matches_training():
             assert [[x.code for x in group] for group in states] == [[7,7,77]]
 
 
+@pytest.mark.parametrize("owner",[0,1])
+@pytest.mark.parametrize("first",[C.LOCATION_HAND,C.LOCATION_DECK])
+def test_group_from_hand_and_deck_preserves_the_audience_and_only_hand_positions(owner,first):
+    viewer = 1-owner
+    def packet(rows):
+        return C.MSG_CONFIRM_CARDS, bytes([viewer,1,len(rows)]) + b"".join(
+            struct.pack("<I3B", code, owner, z, slot) for code,z,slot in rows)
+    h = [(77,2,5),(99,2,0)]
+    d = [(0x80000004,1,0),(23,1,8),(4,1,7)]
+    raw = packet([h[0],*d,h[1]] if first==2 else [d[1],h[0],h[1],d[0],d[2]])
+    deck = [(4,1,0),(0x80000004,1,1),(23,1,2)]
+    group = packet(h[::-1]+deck if first==2 else deck+h[::-1])
+    assert public_message(*raw) == group
+    assert list(public_messages([raw])) == [group]
+    assert list(public_messages([group])) == [group]
+    assert [c.code for c in revealed_cards(*group,viewer)] == (
+        [99,77,4,4,23] if first==2 else [4,4,23,99,77])
+    assert bool(revealed_cards(*group,owner)) == (first==C.LOCATION_HAND)
+    for seen in (raw,group):
+        board = ShadowBoard()
+        board.start(viewer,[],[])
+        top = bytes([owner,1])+struct.pack("<I3B", 444,owner,1,0)
+        board.apply(C.MSG_CONFIRM_DECKTOP,top)
+        board.apply(*seen)
+        board.apply(*seen)
+        ledger = board.disclosure
+        for p in (viewer,owner):
+            public = p==viewer or first==C.LOCATION_HAND
+            assert ledger.known_slots(p,owner,1) == {0:444}
+            assert ledger.known_counts(p)[owner,1,4] == 2*int(public)
+            assert ledger.known_slots(p,owner,2) == ({0:99,5:77} if public else {})
+        board.apply(C.MSG_SHUFFLE_HAND,bytes([owner,6])+bytes(24))
+        assert not ledger.known_slots(viewer,owner,2)
+        assert ledger.known_slots(viewer,owner,1) == {0:444}
+    for rows in ([*h,d[0],d[0]], [*h,(0,1,1)], [*d,(99,64,0)]):
+        assert public_message(*packet(rows))==packet(rows)
+    for rows in ([*h,d[0],d[0]], [d[0],*h,(0,1,1)], [*d,h[0],h[0]]):
+        board = ShadowBoard()
+        board.start(viewer,[],[])
+        board.apply(C.MSG_CONFIRM_DECKTOP,top)
+        board.apply(*packet(rows))
+        assert board.disclosure.known_slots(viewer,owner,1) == {0:444}
+
+
+def test_pre_projection_ledger_cannot_be_treated_as_the_current_calibration():
+    from ladder_sdk._client.netduel.disclosure import ledger_stamp, require_current_ledger_schema
+    stamp = ledger_stamp()
+    assert require_current_ledger_schema(stamp,where="sample") == "mirrorforce_disclosure_ledger/v6"
+    with pytest.raises(ValueError, match="calibration"):
+        require_current_ledger_schema({"disclosure_ledger_schema":"mirrorforce_disclosure_ledger/v5"},where="sample")
+
+
 def test_deck_group_preserves_flags_but_sorts_by_the_disclosed_identity():
     before = main_group(1,[77,7|0x80000000,7],[42,1,9])
     after = main_group(1,[7,7|0x80000000,77],[0,1,2])
@@ -341,7 +393,10 @@ def test_position_guards_survive_multiple_questions_and_reprojection(owner):
     insert = C.MSG_MOVE,struct.pack("<I8BI",0,owner,2,0,10,owner,1,14,8,0)
     mixed = (C.MSG_CONFIRM_CARDS,bytes([1-owner,0,2])
              +struct.pack("<I3BI3B",33,owner,2,5,77,owner,1,14))
-    for origin in ([hand,insert],[mixed]):
+    # The hand address remains 5. The deck address is only a display
+    # ordinal, but this mixed group remains a shuffle boundary.
+    assert public_message(*mixed) == (mixed[0], mixed[1][:-1]+b"\0")
+    for origin in ([hand,insert],[public_message(*mixed)]):
         packets = [*origin,q,s,m,r,h,a,s,q]
         assert list(public_messages(packets)) == packets
         assert list(public_messages([*packets,s,m,s,q])) == [*packets,m,s,q]

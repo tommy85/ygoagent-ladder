@@ -53,6 +53,14 @@ def confirmation_records(msg: int, body: bytes) -> tuple[tuple[int, int, int, in
     return tuple(result)
 
 
+def unordered_deck_group(rows) -> bool:
+    """An ordinary display from one deck, possibly with cards from its hand.
+    A missing name or a repeated line cannot establish the order of a deck.
+    """
+    return (any(z == C.LOCATION_DECK for _,z,_,_ in rows)
+            and all(p == rows[0][0] and z in (C.LOCATION_DECK,C.LOCATION_HAND) for p,z,_,_ in rows))
+
+
 __all__ = [
     "DISCLOSURE_LEDGER_SCHEMA",
     "DISCLOSURE_LEDGER_SCHEMA_KEY",
@@ -79,7 +87,9 @@ __all__ = [
 #: v5（2026-09-26）：一张身份不明的牌离场时才露出卡号，而这一区已知的同名牌都
 #: 锚定在别的格子上时，不再把已知张数减一（原来锚点还在、张数却归零，解析时锚点
 #: 被跳过，那一格的身份就丢了）。同一段公开报文流解出的已公开集合与 v4 不同。
-DISCLOSURE_LEDGER_SCHEMA = "mirrorforce_disclosure_ledger/v5"
+#: v6，普通展示中主卡组行号只标识展示项目。手牌混合展示也不改变已知牌顶。
+#: 基于旧版账本的张量请从原始单席记录重新生成。
+DISCLOSURE_LEDGER_SCHEMA = "mirrorforce_disclosure_ledger/v6"
 
 #: v1 是「身份不明的牌离场就整区遗忘」那一版。产物里**没有**这个字段就是 v1
 #: 导出的：字段是随 v2 一起加的，所以读到缺失时按 v1 处理，不得当成未知。
@@ -1292,12 +1302,15 @@ class DisclosureLedger:
         # An ordinary inspection of the main deck presents a group, not
         # its physical draw order. Preserve previously established top
         # cards and raise only the count of each explicitly shown name.
-        if deck_owner_only and all(z == C.LOCATION_DECK for _, z, _, _ in records):
-            counts = self._viewer_counts[body[0]]
-            shown = Counter((p, z, code) for p, z, _, code in set(records) if code)
-            for key, count in shown.items():
-                counts[key] = max(int(counts.get(key, 0)), count)
-            return
+        if msg == C.MSG_CONFIRM_CARDS and (unordered_deck_group(records)
+                                         or all(z == C.LOCATION_DECK for _,z,_,_ in records)):
+            shown = Counter((p,z,code) for p,z,_,code in set(records) if z == C.LOCATION_DECK and code)
+            for viewer,counts in enumerate(self._viewer_counts):
+                if audience & (1 << viewer):
+                    for key, count in shown.items():
+                        counts[key] = max(int(counts.get(key, 0)), count)
+            # Every shown hand card still has its real, actionable slot.
+            records = [r for r in records if r[1] != C.LOCATION_DECK]
         # A display can establish several names without proving their
         # positions. Never let a later row win a conflicting slot.
         names = {}

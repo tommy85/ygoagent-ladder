@@ -95,7 +95,9 @@ Since 1.9, both `choose(state)` and `answer(messages)` receive observations with
 
 For model history, pass the complete ordered stream for one seat to `public_messages` starting at the beginning of the duel. Index labels after filtering. The iterator yields each prompt before reading any subsequent packets. For live board updates use `public_message` per packet, skipping `None`.
 
-SDK 1.9.1 omits random selection (81) and missed timing (120). Unordered main-deck groups (31) are sorted by public card code and renumbered for display. Duplicate copies remain separate. Top reveals (30), other zones and legal menus keep their order.
+SDK 1.9.1 omits random selection (81) and missed timing (120). Unordered main-deck groups (31) are sorted by public card code and renumbered for display. Duplicate copies remain separate. Top reveals (30) and legal menus keep their order.
+
+When a player displays Main Deck and hand cards together, the first zone stays first to preserve the audience. Deck cards use display ordinals in card-code order. Hand cards are sorted by their actual slots, which can be queried until the hand is shuffled.
 
 For attack targets the SDK clears rollback flag 2 in `MSG_SELECT_CARD`. Target positions, order and response indices are unchanged. Other cancellations, declining an optional effect and battle replay prompts remain available. Exclude recorded attack rollbacks from the training labels for this decision.
 

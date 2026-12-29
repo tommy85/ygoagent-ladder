@@ -27,6 +27,8 @@
 - 消息接口和离线录像可用 `revealed_cards(msg, body, viewer)` 读取展示。输入必须是已分发给单个玩家的消息。
 - 过滤随机选择通知 `MSG_RANDOM_SELECTED`（81）。展示、洗牌和实际移动仍可见。原始回放不变。使用事件历史的模型应重新生成训练输入及动作索引。
 - 选攻击对象时，SDK 将 `MSG_SELECT_CARD` 的攻击撤销标记 2 置为 0。目标位置、顺序与回复下标不变。普通选牌的取消、跳过可选效果和战斗回卷时的询问仍然保留。旧录像里撤销本次攻击指令的回复不可用作该选择的训练标签。
+- 同一玩家一起展示主卡组和手牌时，SDK 保留首项所在区域，以维持原来的可见范围。主卡组按卡号排序并使用展示行号。手牌按实际位置排序，洗牌前可按位置查询。
+- 公开信息账本标记升为 `mirrorforce_disclosure_ledger/v6`。沿用原始的单席记录，重新生成用旧账本导出的特征。
 - 训练和推理请用 `public_messages` 处理单席完整历史。主卡组的无序展示按公开卡号排列，同一次加手前后的重复洗牌只在无已知顺序和无其他操作时合并。单次洗牌及已知牌顶仍按实际顺序处理。
 - 训练和推理都过滤错过时点通知 `MSG_MISSED_EFFECT`（120）。`public_message` 可能返回 `None`，请跳过该条或使用 `public_messages`，并在过滤后重新计算动作标签的位置。连锁无效、效果无效和效果编号仍然保留。
 
@@ -41,6 +43,8 @@ Compared with 1.9, agents can read card reveals before a decision. Agent signatu
 - For raw messages and offline data use `revealed_cards(msg, body, viewer)` on a stream already routed to one seat.
 - The SDK omits `MSG_RANDOM_SELECTED` (81) and keeps reveals, shuffles and actual moves. Raw replays stay intact. Rebuild training inputs and action indices for models that use message history.
 - For attack targets the SDK clears rollback flag 2 in `MSG_SELECT_CARD`. Target positions, order and response indices are unchanged. Other cancellations, declining an optional effect and battle replay prompts remain available. Exclude recorded attack rollbacks from the training labels for this decision.
+- When a player displays Main Deck and hand cards together, the first zone stays first to preserve the audience. Deck cards use display ordinals in card-code order. Hand cards are sorted by their actual slots, which can be queried until the hand is shuffled.
+- The disclosure ledger now uses `mirrorforce_disclosure_ledger/v6`. Regenerate features derived from earlier ledgers from the original single-seat packets.
 - Pass the complete seat stream through `public_messages`. Unordered main-deck inspections use card-code order. Duplicate deck shuffles around an isolated move to hand coalesce only when no order is known. Single shuffles and known top positions keep their timing.
 - Training and inference omit missed timing notices (120). Skip `None` from `public_message` or use `public_messages`. Index labels after filtering. Negations and effect IDs remain available. When upgrading from 1.8, also remove movement reasons from both encoders as required since 1.9.
 
@@ -53,6 +57,8 @@ Compared with 1.9, agents can read card reveals before a decision. Agent signatu
 - 単一のプレイヤーに配信済みのメッセージには `revealed_cards(msg, body, viewer)` を使えます。
 - ランダム選択の通知 `MSG_RANDOM_SELECTED`（81）を除外します。公開、シャッフル、実際の移動は残ります。元のリプレイは変更しません。履歴を使用するモデルでは学習用入力と行動インデックスを再生成してください。
 - 攻撃対象の選択では `MSG_SELECT_CARD` の攻撃宣言を取り消すフラグ 2 を 0 にします。対象の位置、順序、応答のインデックスは変わりません。通常の選択のキャンセル、任意効果の見送り、バトルステップの巻き戻しの確認は残ります。過去の攻撃宣言の取り消しはこの選択の学習ラベルから除外してください。
+- 同じプレイヤーがメインデッキと手札をまとめて公開した場合、公開範囲を維持するため先頭の領域は変えません。デッキのカードにはカード番号順に表示番号を振ります。手札は実際の位置順に並べ、手札をシャッフルするまで位置を参照できます。
+- 公開情報の記録形式を `mirrorforce_disclosure_ledger/v6` に更新しました。旧形式で生成した特徴量は、各席の元のメッセージから再生成してください。
 - 各席の履歴は `public_messages` に通してください。メインデッキの順不同の公開をカード番号順に整理します。既知の順序がなく、手札へ 1 枚移動する前後のデッキシャッフルのみを統合します。単独のシャッフルや既知のデッキの上の情報はそのままです。
 - 学習時と推論時にタイミングを逃した通知（120）を除外します。`public_message` の `None` を読み飛ばすか、`public_messages` を使い、処理後に行動ラベルの位置を計算してください。無効化と効果番号は保持されます。1.8 から移行する際は、1.9 で非公開になった移動理由も両方の入力から外してください。
 

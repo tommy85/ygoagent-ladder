@@ -8,7 +8,7 @@ import struct
 from typing import NamedTuple
 
 from ._client.netduel import constants as C
-from ._client.netduel.disclosure import confirmation_records
+from ._client.netduel.disclosure import confirmation_records, unordered_deck_group
 
 
 class RevealedCard(NamedTuple):
@@ -78,16 +78,19 @@ def _deck_group(body: bytes) -> bytes:
     different message id and retains its order and actual addresses.
     """
     rows = confirmation_records(C.MSG_CONFIRM_CARDS, body)
-    if not rows or rows[0][1] != C.LOCATION_DECK:
+    if (not unordered_deck_group(rows) or any(not code for _,_,_,code in rows)
+            or len({(z,i) for _,z,i,_ in rows}) != len(rows)):
         return body
     owner = rows[0][0]
-    if (any(p != owner or z != C.LOCATION_DECK or not code for p,z,_,code in rows)
-            or len({i for _,_,i,_ in rows}) != len(rows)):
-        return body
-    codes = sorted((code for code, *_ in struct.iter_unpack("<I3B", body[3:])),
+    raw = list(struct.iter_unpack("<I3B", body[3:]))
+    codes = sorted((code for code,_,z,_ in raw if z == C.LOCATION_DECK),
                    key=lambda code: (code & 0x7fffffff, code))
-    return body[:3] + b"".join(struct.pack("<I3B", code, owner, C.LOCATION_DECK, i)
-                               for i, code in enumerate(codes))
+    deck = [(code,owner,C.LOCATION_DECK,i) for i,code in enumerate(codes)]
+    hand = sorted((r for r in raw if r[2] == C.LOCATION_HAND), key=lambda r:r[3])
+    # single_duel decides the audience from the FIRST zone. Preserve it
+    # even if the two zones were interleaved in the original group.
+    ordered = deck + hand if rows[0][1] == C.LOCATION_DECK else hand + deck
+    return body[:3] + b"".join(struct.pack("<I3B", *row) for row in ordered)
 
 
 def _attack_target(body: bytes) -> bytes:
@@ -199,7 +202,8 @@ class SeatHistory:
             self.reversed = not self.reversed
         elif msg in (C.MSG_CONFIRM_DECKTOP, C.MSG_CONFIRM_CARDS, C.MSG_CONFIRM_EXTRATOP):
             rows = confirmation_records(msg, body)
-            # A mixed-zone confirmation can bind an actual deck slot.
+            # Keep mixed-zone confirmations as shuffle boundaries, including
+            # groups from locations without an unordered projection.
             if msg != C.MSG_CONFIRM_CARDS or any(z != C.LOCATION_DECK for _,z,_,_ in rows):
                 self.ordered.update(p for p,z,_,_ in rows if z == C.LOCATION_DECK)
         elif msg == C.MSG_DECK_TOP and body:
