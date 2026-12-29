@@ -25,6 +25,10 @@ class Lobby:
 
     def _open(self, path, body=None, timeout=60):
         headers = {"User-Agent": "ladder-sdk", "X-Ladder-SDK": __version__}
+        if path == "/api/wait":
+            # A compatible room can reproduce the joining client's
+            # stream in diagnostics even when its own SDK is different.
+            headers["X-Ladder-Observation"] = "3"
         if body is not None:
             headers["Content-Type"] = "application/json"
         if self.key:

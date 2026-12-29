@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, os.getcwd())
 from ladder_sdk import __main__ as program, duel  # noqa: E402
+from ladder_sdk import public_messages  # noqa: E402
 from ladder_sdk._client.netduel import protocol as P  # noqa: E402
 
 out, wanted, sys.argv[1:] = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
@@ -26,12 +27,11 @@ def receive(self, op, payload):
             self.tape = {"goes_first": duel.order(self.assignment)[self.played],
                          "deck": {section: deck[section] for section in ("main", "extra", "side")}, "messages": []}
         if getattr(self, "taped", 0) == number:
-            pair = duel.public_message(payload[0], payload[1:])
-            if pair is not None:
-                msg, body = pair
-                self.tape["messages"].append((bytes([msg]) + body).hex())
+            self.tape["messages"].append((payload[0], bytes(payload[1:])))
     original(self, op, payload)
     if self.played >= number:
+        self.tape["messages"] = [(bytes([msg]) + body).hex()
+                                 for msg, body in public_messages(self.tape["messages"])]
         games.append(self.tape)
         out.write_bytes(gzip.compress(json.dumps(games, separators=(",", ":")).encode(), mtime=0))
         if len(games) >= wanted:

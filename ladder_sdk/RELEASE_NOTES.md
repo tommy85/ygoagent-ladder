@@ -26,6 +26,7 @@
 - `state.public_code(i)` 或 `state.public_code(action)` 查询当前候选卡号。连续选牌时请用本次的候选，无法确认时返回 0。洗切后不能用旧位置认牌。查看主卡组只提供已展示的卡名和数量，另行确认的牌顶信息会保留。
 - 消息接口和离线录像可用 `revealed_cards(msg, body, viewer)` 读取展示。输入必须是已分发给单个玩家的消息。
 - 过滤随机选择通知 `MSG_RANDOM_SELECTED`（81）。展示、洗牌和实际移动仍可见。原始回放不变。使用事件历史的模型应重新生成训练输入及动作索引。
+- 训练和推理请用 `public_messages` 处理单席完整历史。主卡组的无序展示按公开卡号排列，同一次加手前后的重复洗牌只在无已知顺序和无其他操作时合并。单次洗牌及已知牌顶仍按实际顺序处理。
 - 训练和推理都过滤错过时点通知 `MSG_MISSED_EFFECT`（120）。`public_message` 可能返回 `None`，请跳过该条或使用 `public_messages`，并在过滤后重新计算动作标签的位置。连锁无效、效果无效、效果编号及合法动作仍然保留。
 
 从 1.8 升级还需注意，1.9 起不再提供原始移动原因。依赖该字段的模型应同步更新训练与推理的编码。
@@ -38,6 +39,7 @@ Compared with 1.9, agents can read card reveals before a decision. Agent signatu
 - Use `state.public_code(i)` or `state.public_code(action)` for current candidates, including later picks. Unknown identities return 0. A shuffle can invalidate old slots. Main Deck inspections preserve separately confirmed top cards and do not establish draw order.
 - For raw messages and offline data use `revealed_cards(msg, body, viewer)` on a stream already routed to one seat.
 - The SDK omits `MSG_RANDOM_SELECTED` (81) and keeps reveals, shuffles and actual moves. Raw replays stay intact. Rebuild training inputs and action indices for models that use message history.
+- Pass the complete seat stream through `public_messages`. Unordered main-deck inspections use card-code order. Duplicate deck shuffles around an isolated move to hand coalesce only when no order is known. Single shuffles and known top positions keep their timing.
 - Training and inference omit missed timing notices (120). Skip `None` from `public_message` or use `public_messages`. Index labels after filtering. Negations, effect IDs and legal responses remain available. When upgrading from 1.8, also remove movement reasons from both encoders as required since 1.9.
 
 ### 日本語
@@ -48,6 +50,7 @@ Compared with 1.9, agents can read card reveals before a decision. Agent signatu
 - `state.public_code(i)` または `state.public_code(action)` で現在の候補を確認できます。判別できない場合は 0 です。シャッフル後に以前の位置を使わないでください。デッキの一覧表示からドロー順は推定しません。
 - 単一のプレイヤーに配信済みのメッセージには `revealed_cards(msg, body, viewer)` を使えます。
 - ランダム選択の通知 `MSG_RANDOM_SELECTED`（81）を除外します。公開、シャッフル、実際の移動は残ります。元のリプレイは変更しません。履歴を使用するモデルでは学習用入力と行動インデックスを再生成してください。
+- 各席の履歴は `public_messages` に通してください。メインデッキの順不同の公開をカード番号順に整理します。既知の順序がなく、手札へ 1 枚移動する前後のデッキシャッフルのみを統合します。単独のシャッフルや既知のデッキの上の情報はそのままです。
 - 学習時と推論時にタイミングを逃した通知（120）を除外します。`public_message` の `None` を読み飛ばすか、`public_messages` を使い、処理後に行動ラベルの位置を計算してください。無効化、効果番号、合法手は保持されます。1.8 から移行する際は、1.9 で非公開になった移動理由も両方の入力から外してください。
 
 ## Example / 示例 / 使用例

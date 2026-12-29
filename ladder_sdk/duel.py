@@ -8,7 +8,7 @@ import time
 from ._client.netduel import constants as C, protocol as P
 from ._client.netduel.actions import SelectResult
 from ._client.netduel.client import DuelError, NetDuelClient
-from .observation import public_message, revealed_cards
+from .observation import SeatHistory, public_message, revealed_cards
 from .text import say
 
 
@@ -39,6 +39,7 @@ class Agent:
         self.module, self.info, self.capture = module, info, []
         self.viewer, self.reveals = None, []
         self.open, self.seat, self.heard = getattr(module, "open_seat", None), None, []
+        self.history = SeatHistory()
         start = getattr(module, "new_game", None)
         if start:
             start(dict(info))
@@ -65,7 +66,7 @@ class Agent:
 
     def observe_game_message(self, msg, body):
         if self.seat is not None:
-            self.heard.append((msg, bytes(body)))
+            self.heard.extend(self.history._projected(msg, bytes(body)))
         elif self.viewer is not None:
             self.reveals.extend(revealed_cards(msg, body, self.viewer))
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ladder_sdk import public_message, public_messages, revealed_cards
+from ladder_sdk import SeatHistory, public_message, public_messages, revealed_cards
 from ladder_sdk._client.netduel import constants as C
 from ladder_sdk._client.netduel.actions import LegalAction
 from ladder_sdk._client.netduel.board import ShadowBoard, parse_query_segments
@@ -196,6 +196,165 @@ def test_random_positions_never_link_the_reveal_to_a_hidden_hand():
         assert current == [group,shuffle,move,decision]
         assert [r.code for r in revealed_cards(*current[0],1)] == [7,7,11]
         assert not revealed_cards(*current[0],0)
+
+
+def main_group(owner, cards, indices):
+    return C.MSG_CONFIRM_CARDS, bytes([1-owner,0,len(cards)]) + b"".join(
+        struct.pack("<I3B", code, owner, C.LOCATION_DECK, i) for code,i in zip(cards,indices))
+
+
+def search_packets(player, *, known=False):
+    hand = bytes([player, C.LOCATION_HAND])
+    shuffle = C.MSG_SHUFFLE_DECK, bytes([player])
+    move = C.MSG_MOVE, struct.pack("<I8BI", 77 if known else 0,
+                                   player,1,14,8,player,2,2,10,0)
+    return [shuffle,move,(C.MSG_UPDATE_CARD, hand + b"\x02" + words(4)),
+            (C.MSG_SHUFFLE_HAND, bytes([player,3])+bytes(12)),
+            (C.MSG_UPDATE_DATA, hand+words(4,4,4)),shuffle]
+
+
+@pytest.mark.parametrize("owner", [0, 1])
+def test_unordered_main_group_and_redundant_deck_shuffle(owner):
+    ygo = main_group(owner,[77,7,7],[21,13,1])
+    md = main_group(owner,[7,77,7],[1,0,2])
+    canonical = main_group(owner,[7,7,77],[0,1,2])
+    assert public_message(*md) == public_message(*ygo) == canonical
+    assert [c.code for c in revealed_cards(*canonical,1-owner)] == [7,7,77]
+    assert not revealed_cards(*canonical,owner)
+    mystery = C.MSG_RANDOM_SELECTED,bytes([1-owner,1,owner,1,21,8])
+    for known in (False,True):
+        first,*rest = search_packets(owner,known=known)
+        end = C.MSG_CHAIN_SOLVED,b"\x01"
+        expected = [canonical,*rest,end]
+        for batch in ([ygo,mystery,first,*rest,end], [ygo,first,mystery,*rest,end], [md,*rest,end]):
+            assert list(public_messages(batch)) == expected
+        assert list(public_messages(expected)) == expected
+        assert list(public_messages([first,rest[0],first])) == [rest[0],first]
+    for zone in (C.LOCATION_GRAVE,C.LOCATION_REMOVED,C.LOCATION_EXTRA,C.LOCATION_HAND,C.LOCATION_MZONE):
+        body = bytes([1-owner,0,2]) + struct.pack("<I3BI3B",77,owner,zone,3,7,owner,zone,0)
+        assert public_message(C.MSG_CONFIRM_CARDS,body) == (C.MSG_CONFIRM_CARDS,body)
+    for group in (main_group(owner,[77,7],[1,1]), main_group(owner,[0,7],[1,2])):
+        assert public_message(*group) == group
+
+
+@pytest.mark.parametrize("owner", [0, 1])
+def test_never_coalesce_across_decisions_known_positions_or_other_operations(owner):
+    first,move,refresh,hand,all_cards,last = search_packets(owner)
+    other = C.MSG_SHUFFLE_DECK, bytes([1-owner])
+    top = C.MSG_CONFIRM_DECKTOP, bytes([1-owner,2])+struct.pack("<I3BI3B",99,owner,1,2,5,owner,1,1)
+    assert public_message(*top) == top
+    for notice in (top,(C.MSG_DECK_TOP,bytes([owner,0])+words(123)),(C.MSG_REVERSE_DECK,b"")):
+        packets = [notice,first,move,last]
+        assert list(public_messages(packets)) == packets
+    for boundary in ((C.MSG_SELECT_YESNO,bytes([owner])+words(0)), (C.MSG_DRAW,bytes([owner,1])+words(0)),
+                     top, (C.MSG_CHAIN_SOLVED,b"\x01"),other,
+                     (C.MSG_UPDATE_CARD,bytes([owner,1,0])+words(4)),(C.MSG_UPDATE_DATA,bytes([owner,16])+words(4)),
+                     (C.MSG_SHUFFLE_HAND,bytes([1-owner,1])+words(0))):
+        batch = [first,move,boundary,last]
+        assert list(public_messages(batch)) == batch
+    for batch in ([first,first], [first,move,move,last], [first,move,other],
+                  [first,move,refresh,hand,all_cards], [first,search_packets(1-owner)[1],last],
+                  [first,move,hand,hand,last]):
+        assert list(public_messages(batch)) == batch
+    # No access to future packets is allowed at a decision boundary.
+    def source():
+        yield first
+        yield C.MSG_SELECT_YESNO, bytes([owner])+words(0)
+        raise AssertionError("read past the decision")
+    stream = public_messages(source())
+    assert next(stream) == first
+    assert next(stream)[0] == C.MSG_SELECT_YESNO
+
+
+def test_board_invalidates_deck_immediately_and_raw_seat_matches_training():
+    gamer = []
+    class Seat:
+        def answer(self, messages):
+            gamer.extend(messages)
+            return words(1)
+    assignment = dict(id=1, host="", port=0, code="", games=1, played=0, goes_first=True,
+                      deck=dict(name="sample", main=[1], extra=[]))
+    start = C.MSG_START,bytes([0,5])+struct.pack("<2i4H",8000,8000,40,0,40,0)
+    prompt = C.MSG_SELECT_YESNO,bytes([0])+words(42)
+    group = main_group(1,[77,7,7],[23,7,3])
+    packets = [start,group,*search_packets(1),prompt]
+    for raw in (False,True):
+        states = []
+        module = SimpleNamespace(open_seat=lambda info: Seat()) if raw else SimpleNamespace(
+            choose=lambda state: states.append(state.reveals) or 0)
+        match = Match(assignment,module,SimpleNamespace(cards={}),"test")
+        match.stream = match.client.stream = SimpleNamespace(send=lambda *_:None)
+        match.running = False
+        for i,(msg, body) in enumerate(packets):
+            if not raw and i == 2:
+                ledger = match.client.board.disclosure
+                ledger.observe_confirm(bytes([1,1])+struct.pack("<I3B",33,1,1,5),C.MSG_CONFIRM_DECKTOP)
+                assert ledger.known_slots(0,1,1) == {5:33}
+            match._receive(P.STOC.GAME_MSG,bytes([msg])+body)
+            if not raw and i == 2:
+                assert not ledger.known_slots(0,1,1)
+        if raw:
+            assert gamer == list(public_messages(packets))
+            assert [m for m,_ in gamer].count(C.MSG_SHUFFLE_DECK) == 1
+        else:
+            assert [[x.code for x in group] for group in states] == [[7,7,77]]
+
+
+def test_deck_group_preserves_flags_but_sorts_by_the_disclosed_identity():
+    before = main_group(1,[77,7|0x80000000,7],[42,1,9])
+    after = main_group(1,[7,7|0x80000000,77],[0,1,2])
+    assert public_message(*before) == after
+    assert [r.code for r in revealed_cards(*after,0)] == [7,7,77]
+
+
+def test_chunked_observation_has_the_same_history_and_flushes_its_tail_once():
+    first,move,refresh,hand,all_cards,last = search_packets(1)
+    prompt = C.MSG_SELECT_YESNO, b"\x00"+words(8)
+    raw = [first,move,refresh,hand,all_cards,last,prompt,first,move,refresh]
+    expected = list(public_messages(raw))
+    for cut in range(len(raw)+1):
+        history = SeatHistory()
+        delivered = []
+        for part in (raw[:cut],raw[cut:]):
+            for packet in part:
+                delivered.extend(history.feed(*packet))
+                if packet == prompt:
+                    assert delivered[-1] == prompt
+        delivered.extend(history.finish())
+        assert delivered == expected and not history.finish()
+
+
+def test_match_wait_advertises_the_observation_contract(monkeypatch):
+    from ladder_sdk import lobby
+    monkeypatch.setattr(lobby.urllib.request,"urlopen",lambda request, **kw:request)
+    client = lobby.Lobby("http://localhost")
+    headers = dict(client._open("/api/wait",{}).header_items())
+    assert headers.get("X-ladder-observation") == "3"
+    assert "X-ladder-observation" not in dict(client._open("/api/check",{}).header_items())
+
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_position_guards_survive_multiple_questions_and_reprojection(owner):
+    s,m,r,h,a,_ = search_packets(owner)
+    q = C.MSG_SELECT_YESNO,bytes([1-owner])+words(7)
+    hand = (C.MSG_CONFIRM_CARDS,bytes([1-owner,0,1])+struct.pack("<I3B",77,owner,2,0))
+    insert = C.MSG_MOVE,struct.pack("<I8BI",0,owner,2,0,10,owner,1,14,8,0)
+    mixed = (C.MSG_CONFIRM_CARDS,bytes([1-owner,0,2])
+             +struct.pack("<I3BI3B",33,owner,2,5,77,owner,1,14))
+    for origin in ([hand,insert],[mixed]):
+        packets = [*origin,q,s,m,r,h,a,s,q]
+        assert list(public_messages(packets)) == packets
+        assert list(public_messages([*packets,s,m,s,q])) == [*packets,m,s,q]
+    for batch,expected in (([s,s,m,s,q],[s,s,m,s,q]),([s,m,s,m,s,q],[m,s,m,s,q]),
+                           ([s,m,r,h,a,s,m,s,q],[m,r,h,a,s,m,s,q]),([s,m,s,s],[m,s,s])):
+        assert list(public_messages(batch)) == expected
+        assert list(public_messages(expected)) == expected
+    for unrelated in ((C.MSG_UPDATE_DATA,bytes([1-owner,16])+words(4)),
+                      (C.MSG_UPDATE_CARD,bytes([owner,4,1])+words(4)),
+                      search_packets(1-owner)[0],search_packets(1-owner)[1]):
+        expected = [unrelated,m,s,q]
+        assert list(public_messages([unrelated,s,m,s,q])) == expected
+        assert list(public_messages(expected)) == expected
 
 
 @pytest.mark.parametrize("mask", [0, C.QUERY_REASON, C.QUERY_REASON_CARD, C.QUERY_REASON | C.QUERY_REASON_CARD])

@@ -72,12 +72,30 @@ def _query(body, header):
     return bytes(result)
 
 
+def _deck_group(body: bytes) -> bytes:
+    """A main-deck inspection is a multiset. Physical deck indices
+    cannot be associated with a later blind result. A top reveal has a
+    different message id and retains its order and actual addresses.
+    """
+    rows = confirmation_records(C.MSG_CONFIRM_CARDS, body)
+    if not rows or rows[0][1] != C.LOCATION_DECK:
+        return body
+    owner = rows[0][0]
+    if (any(p != owner or z != C.LOCATION_DECK or not code for p,z,_,code in rows)
+            or len({i for _,_,i,_ in rows}) != len(rows)):
+        return body
+    codes = sorted((code for code, *_ in struct.iter_unpack("<I3B", body[3:])),
+                   key=lambda code: (code & 0x7fffffff, code))
+    return body[:3] + b"".join(struct.pack("<I3B", code, owner, C.LOCATION_DECK, i)
+                               for i, code in enumerate(codes))
+
+
 def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     """Normalize a routed (message id, payload) pair for SDK 1.9.
 
-    Used by both SDK interfaces. Offline readers should call this before
-    tracking cards or building history. Missed-trigger and random-selection
-    notices return None. Reapplying the filter to retained pairs is safe.
+    Use before updating the board. For a model's history, use
+    public_messages on the ordered stream from the start of the duel.
+    Missed-trigger and random-selection notices return None.
     """
     # Random selection can occur on either side of a shuffle. Some
     # clients publish only the actual moves. Keep all confirmed cards,
@@ -85,7 +103,9 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     if msg in (C.MSG_MISSED_EFFECT, C.MSG_RANDOM_SELECTED):
         return None
     body = bytes(body)
-    if msg == C.MSG_MOVE:
+    if msg == C.MSG_CONFIRM_CARDS:
+        body = _deck_group(body)
+    elif msg == C.MSG_MOVE:
         if len(body) != 16:
             raise ValueError("expected a 16-byte MOVE payload")
         # The move's reason occupies a mandatory word. Zero means
@@ -98,9 +118,108 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     return msg, body
 
 
+class SeatHistory:
+    """Project only undelivered messages. The board applies every real
+    shuffle immediately, before it sees the move. A decision, draw,
+    reveal or other operation always flushes pending messages in order.
+    """
+
+    def __init__(self):
+        self.pending = []
+        self.ordered = set()
+        self.reversed = False
+        self.transfer = self.shuffle = None
+
+    @staticmethod
+    def _transfer(previous, msg, body):
+        """A contiguous hand transfer and its own refreshes. Track
+        the owner and destination even if an earlier shuffle is absent.
+        """
+        if msg == C.MSG_MOVE:
+            if (len(body) == 16 and body[4] == body[8] and body[4] in (0,1)
+                    and body[5] == C.LOCATION_DECK and body[9] == C.LOCATION_HAND
+                    and body[7] in (C.POS_FACEDOWN_DEFENSE, C.POS_FACEDOWN)
+                    and body[11] in (C.POS_FACEDOWN_DEFENSE, C.POS_FACEDOWN)):
+                return body[4], body[10], msg
+            return None
+        if previous is None or not body or body[0] != previous[0]:
+            return None
+        owner, index, last = previous
+        if msg == C.MSG_UPDATE_CARD and last == C.MSG_MOVE:
+            if body[1:3] == bytes([C.LOCATION_HAND, index]):
+                return owner, index, msg
+        elif msg == C.MSG_SHUFFLE_HAND and last in (C.MSG_MOVE, C.MSG_UPDATE_CARD):
+            if len(body) >= 2 and len(body) == 2 + 4*body[1]:
+                return owner, index, msg
+        elif msg == C.MSG_UPDATE_DATA and last in (C.MSG_MOVE, C.MSG_UPDATE_CARD, C.MSG_SHUFFLE_HAND):
+            if len(body) >= 2 and body[1] == C.LOCATION_HAND:
+                return owner, index, msg
+        return None
+
+    def feed(self, msg, body):
+        """Receive one raw seat packet, yielding zero or more model packets."""
+        pair = public_message(msg,body)
+        return () if pair is None else self._projected(*pair)
+
+    def finish(self):
+        """Drain the last packets at the end of a recording."""
+        rest, self.pending = self.pending, []
+        return rest
+
+    def _projected(self, msg, body):
+        """Receive one packet after public_message. Hold only a possible
+        shuffle, its single transfer and the associated hand refreshes."""
+        pair = msg, body
+        last, self.transfer = self.transfer, self._transfer(self.transfer, msg, body)
+        shuffle, self.shuffle = self.shuffle, None
+        if (self.pending and self.transfer and self.pending[0][1][0] == self.transfer[0]
+                and (len(self.pending) == 1) == (msg == C.MSG_MOVE)):
+            self.pending.append(pair)
+            return ()
+        previous, self.pending = self.pending, []
+        if msg == C.MSG_START:
+            self.ordered.clear()
+            self.reversed = False
+        elif msg == C.MSG_REVERSE_DECK:
+            self.reversed = not self.reversed
+        elif msg in (C.MSG_CONFIRM_DECKTOP, C.MSG_CONFIRM_CARDS, C.MSG_CONFIRM_EXTRATOP):
+            rows = confirmation_records(msg, body)
+            # A mixed-zone confirmation can bind an actual deck slot.
+            if msg != C.MSG_CONFIRM_CARDS or any(z != C.LOCATION_DECK for _,z,_,_ in rows):
+                self.ordered.update(p for p,z,_,_ in rows if z == C.LOCATION_DECK)
+        elif msg == C.MSG_DECK_TOP and body:
+            self.ordered.add(body[0])
+        elif msg == C.MSG_MOVE and body[9] == C.LOCATION_DECK:
+            # An anonymous return can still have a publicly identified
+            # source. Preserve the next invalidation in either case.
+            self.ordered.add(body[8])
+        elif msg == C.MSG_CHAINING and len(body) >= 8 and body[5] == C.LOCATION_DECK:
+            self.ordered.add(body[4])
+        elif msg in (C.MSG_UPDATE_CARD, C.MSG_UPDATE_DATA) and len(body) >= 2 and body[1] == C.LOCATION_DECK:
+            self.ordered.add(body[0])
+        elif msg == C.MSG_SHUFFLE_DECK and body in (b"\x00", b"\x01"):
+            # Keep the first invalidation if a position was known. An
+            # observer must never infer a card from a stale top slot.
+            protected = body[0] in self.ordered or self.reversed
+            self.ordered.discard(body[0])
+            self.shuffle = body[0]
+            if not protected and len(previous) >= 2 and previous[0] == pair:
+                return [*previous[1:], pair]
+            # Do not reinterpret the end of one transfer as the start
+            # of another, even on an already normalized replay.
+            if not protected and shuffle != body[0] and (not last or last[0] != body[0]):
+                self.pending = [pair]
+                return previous
+        return [*previous, pair]
+
+
 def public_messages(packets):
-    """Yield model-visible messages for one seat. Index labels after this step."""
+    """Yield a single seat's history from the start of the game.
+
+    Feed one ordered stream, including prompts. Every prompt is yielded
+    before consuming the following packet. Index labels after this step.
+    """
+    history = SeatHistory()
     for msg, body in packets:
-        projected = public_message(msg, body)
-        if projected is not None:
-            yield projected
+        yield from history.feed(msg,body)
+    yield from history.finish()

@@ -93,15 +93,21 @@ If your model has its own parser for YGOPro messages, write `open_seat(info)` in
 
 Since 1.9, both `choose(state)` and `answer(messages)` receive observations with movement reasons removed. The last four bytes of `MSG_MOVE` are zero, meaning unavailable. The SDK removes `QUERY_REASON` and `QUERY_REASON_CARD` from each card in `MSG_UPDATE_DATA` and `MSG_UPDATE_CARD`. It keeps card codes, source and destination, original effect descriptions, win reasons and action order.
 
-Run the same function on messages routed by the YGOPro server to one seat before building training features. Pass the message number separately from its payload. Live play applies this function automatically. Applying it twice has the same result.
+For model history, pass the complete ordered stream for one seat to `public_messages` starting at the beginning of the duel. Index labels after filtering. The iterator yields each prompt before reading any subsequent packets. For live board updates use `public_message` per packet, skipping `None`.
 
-Version 1.9.1 drops `MSG_RANDOM_SELECTED` (81) and `MSG_MISSED_EFFECT` (120). Engines may report a random selection before or after a shuffle, or only report the moves. Reveals, shuffles, moves, negations, chain resolution and legal actions remain visible. Skip `None` when using `public_message` on individual packets. For training, use the stream filter below and index action labels after filtering.
+SDK 1.9.1 omits random selection (81) and missed timing (120). Unordered main-deck groups (31) are sorted by public card code and renumbered for display. Duplicate copies remain separate. Top reveals (30), other zones and legal menus keep their order.
+
+If the opponent shows A, A and B, then takes one blind, `state.reveals` contains three `deck` entries. A separate confirmation of the result adds a `hand` entry. Movement alone does not identify a hidden card.
+
+When the same deck is shuffled on both sides of a single transfer to its owner’s hand, model history keeps the last deck shuffle if no order was known and no other operation intervened. Associated hand refreshes and hand shuffles retain their order. The SDK board invalidates positions at each shuffle. Draws, other moves, new reveals and decisions separate the operations.
 
 ```python
 from ladder_sdk import public_messages
 
 messages = list(public_messages(seat_messages))
 ```
+
+For chunked raw input, create one `ladder_sdk.SeatHistory()` per seat per game. Use `messages.extend(history.feed(msg, body))` on each packet and append the tail from `history.finish()` at the end. Keep the same instance across batches to preserve known deck positions. Live agents receive the projected stream automatically.
 
 Only use messages already received by that seat at decision time. The function cannot turn an omniscient replay into a seat recording. Keep hidden opposing cards, future events and training labels out of the input. Rebuild older features from the seat's messages.
 
