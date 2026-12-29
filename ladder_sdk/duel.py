@@ -81,6 +81,9 @@ class Agent:
         if msg == C.MSG_SELECT_CARD and len(body) >= 2 and body[1] == 0 and response.startswith(b"\xff"*4):
             raise DuelError(say("这次选卡不能取消", "This card selection cannot be cancelled",
                                 "このカード選択はキャンセルできません"))
+        if msg == C.MSG_SELECT_IDLECMD and int.from_bytes(response[:2], "little") == 8:
+            raise DuelError(say("手动洗手牌不属于模型动作", "Manual hand shuffling is unavailable to the policy",
+                                "手動での手札シャッフルは選択できません"))
         return SelectResult(msg, body[0], auto_response=response)
 
     def on_duel_end(self, result):

@@ -106,6 +106,25 @@ def _attack_target(body: bytes) -> bytes:
     return body[:1] + b"\0" + body[2:]
 
 
+def _idle_menu(body: bytes) -> bytes:
+    """Both clients expose the same commands to the policy. A manual
+    hand shuffle belongs to the local UI. Keep the two phase flags,
+    command indices and effect descriptions in their original places.
+    """
+    if len(body) < 10 or body[0] > 1 or body[-1] != 1:
+        return body
+    pos = 1
+    # Summon, special summon, change position, set monster, set spell
+    # or trap, and activate. Only the last list has a description word.
+    for width in (7, 7, 7, 7, 7, 11):
+        if pos >= len(body) - 3:
+            return body
+        pos += 1 + width * body[pos]
+    if pos + 3 != len(body) or body[pos] > 1 or body[pos+1] > 1:
+        return body
+    return body[:-1] + bytes(1)
+
+
 def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     """Normalize a routed (message id, payload) pair for SDK 1.9.
 
@@ -121,6 +140,8 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     body = bytes(body)
     if msg == C.MSG_CONFIRM_CARDS:
         body = _deck_group(body)
+    elif msg == C.MSG_SELECT_IDLECMD:
+        body = _idle_menu(body)
     elif msg == C.MSG_SELECT_CARD:
         body = _attack_target(body)
     elif msg == C.MSG_MOVE:

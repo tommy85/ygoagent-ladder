@@ -155,6 +155,67 @@ def test_inspecting_the_main_deck_does_not_reorder_a_confirmed_top():
     assert not revealed_cards(C.MSG_CONFIRM_CARDS, show, 1)
 
 
+def main_menu(me, shuffle):
+    card = struct.pack("<I3B", 125, me, C.LOCATION_HAND, 0)
+    effects = b"".join(card + words(125 * 16 + i) for i in (1, 3))
+    return bytes([me]) + bytes(5) + bytes([2]) + effects + bytes([0, 1, shuffle])
+
+
+@pytest.mark.parametrize("me", [0, 1])
+def test_manual_shuffle_is_not_a_policy_command_or_trainable_label(me):
+    raw = main_menu(me, 1)
+    public = main_menu(me, 0)
+    events = [(C.MSG_SHUFFLE_HAND, bytes([me, 2]) + words(125, 125))]
+    for i in range(6):
+        before = bytes([me]) + b"".join(
+            bytes([1]) + struct.pack("<I3B", 11+j, me, 2, j) if j == i and j < 5 else bytes(1)
+            for j in range(5))
+        body = before + raw[6:]
+        assert public_message(C.MSG_SELECT_IDLECMD, body) == (C.MSG_SELECT_IDLECMD, body[:-1]+bytes(1))
+    for body in (raw, public):
+        packets = [*events, (C.MSG_SELECT_IDLECMD, body)]
+        assert list(public_messages(packets)) == [*events, (C.MSG_SELECT_IDLECMD, public)]
+    for body in (b"", raw[:-1], raw+bytes([1]), bytes([2])+raw[1:],
+                 raw[:2]+bytes([255])+raw[3:], raw[:-3]+bytes([2,0,1]), raw[:-1]+bytes([2])):
+        assert public_message(C.MSG_SELECT_IDLECMD, body) == (C.MSG_SELECT_IDLECMD, body)
+    assert public_message(C.MSG_SELECT_BATTLECMD, raw) == (C.MSG_SELECT_BATTLECMD, raw)
+
+
+@pytest.mark.parametrize("me", [0,1])
+@pytest.mark.parametrize("use_raw", [True,False])
+def test_idle_effect_rows_and_raw_answer_share_the_same_mask(me,use_raw):
+    def play(can_shuffle):
+        sent,received = [],[]
+        def answer(messages):
+            received.append(messages[-1])
+            return words((1<<16)+5)
+        def choose(state):
+            received.append([x.desc for x in state.actions[:2]])
+            return 1
+        module = SimpleNamespace(open_seat=lambda info:SimpleNamespace(answer=answer)) if use_raw else SimpleNamespace(choose=choose)
+        assignment = dict(id=1,host="",port=0,code="",games=1,played=0,goes_first=not me,
+                          deck=dict(name="test",main=[125,125],extra=[]))
+        match = Match(assignment,module,SimpleNamespace(cards={}),"test")
+        match.stream = match.client.stream = SimpleNamespace(send=lambda op,data:sent.append(bytes(data)))
+        match.running = False
+        match._receive(P.STOC.GAME_MSG,bytes([C.MSG_START,me,5])+struct.pack("<2i4H",8000,8000,40,0,40,0))
+        match._receive(P.STOC.GAME_MSG,bytes([C.MSG_SELECT_IDLECMD])+main_menu(me,can_shuffle))
+        assert received == [(C.MSG_SELECT_IDLECMD,main_menu(me,0)) if use_raw else [2001,2003]]
+        assert sent == [words((1<<16)+5)]
+    play(0)
+    play(1)
+
+
+@pytest.mark.parametrize("reply", [words(8),words(8)+bytes(60),words((3<<16)|8),bytes([8])])
+def test_raw_seat_cannot_issue_manual_shuffle(reply):
+    from ladder_sdk.duel import Agent,DuelError
+    agent = Agent(SimpleNamespace(),{})
+    agent.seat = SimpleNamespace(answer=lambda messages:reply)
+    with pytest.raises(DuelError):
+        agent.answer(C.MSG_SELECT_IDLECMD,main_menu(0,0),None)
+    assert agent.answer(C.MSG_SELECT_CHAIN,bytes([0]),None).auto_response == reply
+
+
 def test_move_hides_only_the_reason():
     head = words(123, 0x01000400, 0x01001000)
     for why in (0, 0x1042, 0x10000008, 0xffffffff):
