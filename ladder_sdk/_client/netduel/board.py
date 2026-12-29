@@ -54,11 +54,10 @@ Not reconstructible from the stream, and tracked separately here:
   the opponent's hand, or face down to the opponent's field, reaches us as
   ``MSG_MOVE`` with its code blanked (the host keeps the code for the new
   controller, ``single_duel.cpp``). Such a departure is named in one of two
-  ways. By elimination: Jack-in-the-Hand (51697825) has us select three deck
-  cards, the opponent take one unseen and then asks us to pick from the other
-  two; the departed card is the group we selected minus the group we are
-  offered (``_resolve_group``; group, departures and offer in one chain-link
-  resolution). By its new place: a card that went to a field zone is tracked
+  ways. By elimination: the opponent takes a card from our selected group
+  into their hand and we then choose from the remaining group. Only that
+  group's next offer within the same resolution is eligible for elimination
+  (``_resolve_group``). By its new place: a card that went to a field zone is tracked
   there, and once the ledger proves the code at that slot (a confirmation, a
   public move), that is the departed card (``_name_departures``). A departure
   named neither way stays pending (``unresolved_own_deck_departures``) and the
@@ -329,6 +328,32 @@ _STATE_MESSAGES = frozenset((
     *_CONFIRM_MSGS, C.MSG_NEW_PHASE, C.MSG_NEW_TURN,
 ))
 _REFRESH_MESSAGES = frozenset((C.MSG_UPDATE_DATA, C.MSG_UPDATE_CARD))
+# prompts that need an answer from us
+SELECT_MESSAGES = frozenset(
+    {
+        C.MSG_SELECT_BATTLECMD,
+        C.MSG_SELECT_IDLECMD,
+        C.MSG_SELECT_EFFECTYN,
+        C.MSG_SELECT_YESNO,
+        C.MSG_SELECT_OPTION,
+        C.MSG_SELECT_CARD,
+        C.MSG_SELECT_CHAIN,
+        C.MSG_SELECT_PLACE,
+        C.MSG_SELECT_POSITION,
+        C.MSG_SELECT_TRIBUTE,
+        C.MSG_SELECT_COUNTER,
+        C.MSG_SELECT_SUM,
+        C.MSG_SELECT_DISFIELD,
+        C.MSG_SORT_CHAIN,
+        C.MSG_SORT_CARD,
+        C.MSG_SELECT_UNSELECT_CARD,
+        C.MSG_ANNOUNCE_RACE,
+        C.MSG_ANNOUNCE_ATTRIB,
+        C.MSG_ANNOUNCE_CARD,
+        C.MSG_ANNOUNCE_NUMBER,
+        C.MSG_ROCK_PAPER_SCISSORS,
+    }
+)
 #: Our own card prompts, read for the own-deck group elimination (``ShadowBoard._resolve_group``). They change
 #: no state unless they resolve an anonymous departure from our deck.
 _PROMPT_MESSAGES = frozenset((C.MSG_SELECT_CARD, C.MSG_SELECT_UNSELECT_CARD))
@@ -454,10 +479,11 @@ class ShadowBoard:
     def _reset_group_elimination(self) -> None:
         #: the chain-link resolution the stream is in (0 outside one): the group elimination's window
         self.resolution = ChainResolution()
-        #: the last own card prompt, until its response: (msg, listed cards as (code, controller, location))
+        #: Last own selection, its offered and selected rows, and whether -1 means finish.
         self._prompt = None
         #: our deck cards this player selected in the window and not yet seen leaving the deck, by code
         self._own_group: Counter = Counter()
+        self._offer = 0  # a new selection cannot identify an earlier transfer
         #: our deck cards that left anonymously and are not named yet: each with its chain-link resolution
         #: (0 outside one) and its current field slot (None where it cannot be followed: a list zone)
         self._departures: list[dict] = []
@@ -488,6 +514,8 @@ class ShadowBoard:
         if msg in _PROMPT_MESSAGES:
             self._observe_prompt(msg, body)
             return
+        if msg in SELECT_MESSAGES:
+            self._close_window()
         # The response to an own card prompt is sent before any further message arrives.
         self._prompt = None
         if msg in _REFRESH_MESSAGES:
@@ -930,6 +958,7 @@ class ShadowBoard:
 
     def _close_window(self) -> None:
         self._own_group = Counter()
+        self._offer += 1
 
     def chain_resolution(self) -> int:
         """The chain-link resolution in progress (``netduel.resolution``): the native frame's ``chain_resolution``."""
@@ -982,10 +1011,8 @@ class ShadowBoard:
                            for at in range(offset + 1, end, 8)])
             offset = end
         self._resolve_group([card for block in blocks for card in block])
-        if msg == C.MSG_SELECT_UNSELECT_CARD and self.resolution.current:
-            self._own_group = Counter(code for code, controller, location in blocks[1]
-                                      if controller == self.our_player and location == C.LOCATION_DECK and code)
-        self._prompt = (msg, blocks[0])
+        self._close_window()
+        self._prompt = (msg, blocks, bool(body[1]))
 
     def _resolve_group(self, offered_cards) -> None:
         """Resolve the window's anonymous departures from our deck by elimination.
@@ -993,7 +1020,8 @@ class ShadowBoard:
         Every card offered must be one of our deck cards with its code, all of them from the group we selected
         in this window, and the group minus the offer must be exactly as many cards as departed anonymously:
         those are the departed cards. Otherwise nothing is inferred."""
-        pending = [d for d in self._departures if self.resolution.current and d["window"] == self.resolution.current]
+        pending = [d for d in self._departures if self.resolution.current and d["window"] == self.resolution.current
+                   and d["offer"] == self._offer]
         if not pending or not self._own_group:
             return
         if any(controller != self.our_player or location != C.LOCATION_DECK or not code
@@ -1006,28 +1034,40 @@ class ShadowBoard:
         self.seen_out_of_deck.update(departed)
         self.resolved_departures += len(pending)
         self._departures = [d for d in self._departures if all(d is not p for p in pending)]
-        self._own_group = offered
         self.revision += 1
 
     def observe_response(self, data: bytes) -> None:
         """This player's response to its last prompt: the own deck cards it selected join the window's group
         (a select-unselect pick is added to the core's chosen list; a card selection replaces the group)."""
         prompt, self._prompt = self._prompt, None
-        if prompt is None or not self.resolution.current or bytes(data) == _CANCEL_RESPONSE:
+        if prompt is None or not self.resolution.current:
             return
-        msg, listed = prompt
+        msg, blocks, finishable = prompt
+        listed = blocks[0]
         if msg == C.MSG_SELECT_UNSELECT_CARD:
-            if len(data) != 2 or data[0] != 1:
+            selected = blocks[1]
+            if bytes(data) == _CANCEL_RESPONSE:
+                if not finishable:
+                    return
+                picked = selected
+            elif len(data) != 2 or data[0] != 1 or data[1] >= len(listed)+len(selected):
                 raise ValueError("a select-unselect response names one listed card")
-            picked = [listed[data[1]]] if data[1] < len(listed) else []  # an unselect is re-listed by the core
+            elif data[1] < len(listed):
+                picked = selected + [listed[data[1]]]
+            else:
+                # The reply indexes the concatenated lists. The removed
+                # copy cannot support a later inference, even without a re-list.
+                at = data[1]-len(listed)
+                picked = selected[:at] + selected[at+1:]
         else:
+            if bytes(data) == _CANCEL_RESPONSE:
+                return
             if not data or len(data) != data[0] + 1 or any(index >= len(listed) for index in data[1:]):
                 raise ValueError("a card selection response names listed cards")
             picked = [listed[index] for index in data[1:]]
-            self._own_group = Counter()
-        for code, controller, location in picked:
-            if controller == self.our_player and location == C.LOCATION_DECK and code:
-                self._own_group[code] += 1
+        if all(controller == self.our_player and location == C.LOCATION_DECK and code
+               for code, controller, location in picked):
+            self._own_group = Counter(code for code, _, _ in picked)
 
     def _known_move_source_code(self, previous: int) -> int:
         """Recover only a source identity this network viewer already knew."""
@@ -1189,7 +1229,14 @@ class ShadowBoard:
                     self._own_group[code] -= 1
             elif prev_ctl == self.our_player:
                 fixed = entered in _SLOT_ZONES
-                self._departures.append({"window": self.resolution.current, "at": dst if fixed else None})
+                # Never apply hand-group elimination to a field slot, even
+                # after the card subsequently moves away from that slot.
+                hand = entered == C.LOCATION_HAND and cur_ctl == 1 - self.our_player
+                if not hand:
+                    self._close_window()
+                offer = self._offer if hand and self._own_group else None
+                self._departures.append({"window": self.resolution.current, "at": dst if fixed else None,
+                                         "offer": offer})
         elif entered == C.LOCATION_DECK and left != C.LOCATION_DECK:
             self.deck_count[cur_ctl] += 1
             if cur_ctl == self.our_player and code:

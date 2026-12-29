@@ -553,6 +553,72 @@ def test_command_rollback_is_specific_to_one_opposing_monster():
     assert public_message(*replay) == replay
 
 
+@pytest.mark.parametrize("me", [0, 1])
+@pytest.mark.parametrize("case", ["field", "before", "after", "later"])
+def test_anonymous_deck_departures_use_the_right_proof(me, case):
+    from ladder_sdk._client.netduel import constants as C
+    from ladder_sdk._client.netduel.board import ShadowBoard
+
+    board = ShadowBoard()
+    board.start(me, [11, 11, 22, 33], [])
+    board.apply(C.MSG_CHAIN_SOLVING, b"\1")
+
+    def choose(*codes):
+        offers = b"".join(struct.pack("<I4B", c, me, C.LOCATION_DECK, i, 8) for i, c in enumerate(codes))
+        board.apply(C.MSG_SELECT_CARD, bytes([me, 0, 1, len(codes), len(codes)]) + offers)
+        board.observe_response(bytes([len(codes), *range(len(codes))]))
+
+    if case != "before":
+        choose(11, 22)
+    target = C.LOCATION_MZONE if case == "field" else C.LOCATION_HAND
+    board.apply(C.MSG_MOVE, struct.pack("<I8BI", 0, me, C.LOCATION_DECK, 2, 8, 1-me, target, 3, 8, 0))
+    if case == "before":
+        choose(11, 22)
+    if case == "later":
+        choose(33)
+    choose(11)
+    if case == "after":
+        assert not board.unresolved_own_deck_departures()
+        assert not board.our_remaining_deck()[22]
+        return
+    assert board.unresolved_own_deck_departures() == 1
+    if case == "field":
+        board.apply(C.MSG_CONFIRM_CARDS, struct.pack("<3BI3B", me, 0, 1, 11, 1-me, target, 3))
+        assert not board.unresolved_own_deck_departures()
+        assert board.our_remaining_deck()[11] == board.our_remaining_deck()[22] == 1
+
+
+@pytest.mark.parametrize("what", ["finish", "cancel", "remove", "intervene_before", "intervene_after", "refresh"])
+def test_elimination_requires_an_active_selection_through_the_departure(what):
+    from ladder_sdk._client.netduel import constants as C
+    from ladder_sdk._client.netduel.board import ShadowBoard
+
+    def deck(code, seq):
+        return struct.pack("<I4B", code, 0, C.LOCATION_DECK, seq, 8)
+
+    board = ShadowBoard()
+    board.start(0, [11, 11, 22, 33], [])
+    board.apply(C.MSG_CHAIN_SOLVING, b"\1")
+    selection = (bytes([0, what != "cancel", what == "cancel", 1, 3, 1]) + deck(33, 3)
+                 + b"\2" + deck(11, 0) + deck(22, 1))
+    board.apply(C.MSG_SELECT_UNSELECT_CARD, selection)
+    board.observe_response(b"\1\2" if what == "remove" else struct.pack("<i", -1))
+    if what == "intervene_before":
+        board.apply(C.MSG_SELECT_YESNO, bytes(5))
+        board.observe_response(struct.pack("<i", 1))
+    board.apply(C.MSG_MOVE, struct.pack("<I8BI", 0, 0, 1, 1, 8, 1, 2, 0, 8, 0))
+    if what == "intervene_after":
+        board.apply(C.MSG_SELECT_OPTION, b"\0\1"+bytes(4))
+        board.observe_response(bytes(4))
+    if what == "refresh":
+        board.apply(C.MSG_UPDATE_DATA, b"\0\4"+struct.pack("<I", 4)*7)
+    board.apply(C.MSG_SELECT_CARD, b"\0\0\1\1\1"+deck(11, 0))
+    resolved = int(what in ("finish", "refresh"))
+    assert board.resolved_departures == resolved
+    assert board.our_remaining_deck()[22] == 1-resolved
+    assert board.unresolved_own_deck_departures() == 1-resolved
+
+
 def test_every_packaged_example_is_already_normalized():
     for game in json.loads(gzip.decompress(RECORDED.read_bytes())):
         for text in game["messages"]:

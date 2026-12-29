@@ -36,36 +36,9 @@ from .actions import (
     parse_select,
     track_command_follow_up,
 )
-from .board import ShadowBoard
+from .board import SELECT_MESSAGES, ShadowBoard
 
 __all__ = ["DuelResult", "NetDuelClient", "DuelError"]
-
-# prompts that need an answer from us
-SELECT_MESSAGES = frozenset(
-    {
-        C.MSG_SELECT_BATTLECMD,
-        C.MSG_SELECT_IDLECMD,
-        C.MSG_SELECT_EFFECTYN,
-        C.MSG_SELECT_YESNO,
-        C.MSG_SELECT_OPTION,
-        C.MSG_SELECT_CARD,
-        C.MSG_SELECT_CHAIN,
-        C.MSG_SELECT_PLACE,
-        C.MSG_SELECT_POSITION,
-        C.MSG_SELECT_TRIBUTE,
-        C.MSG_SELECT_COUNTER,
-        C.MSG_SELECT_SUM,
-        C.MSG_SELECT_DISFIELD,
-        C.MSG_SORT_CHAIN,
-        C.MSG_SORT_CARD,
-        C.MSG_SELECT_UNSELECT_CARD,
-        C.MSG_ANNOUNCE_RACE,
-        C.MSG_ANNOUNCE_ATTRIB,
-        C.MSG_ANNOUNCE_CARD,
-        C.MSG_ANNOUNCE_NUMBER,
-        C.MSG_ROCK_PAPER_SCISSORS,
-    }
-)
 
 
 class DuelError(RuntimeError):
