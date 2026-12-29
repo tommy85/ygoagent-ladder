@@ -95,7 +95,7 @@ Since 1.9, both `choose(state)` and `answer(messages)` receive observations with
 
 Run the same function on messages routed by the YGOPro server to one seat before building training features. Pass the message number separately from its payload. Live play applies this function automatically. Applying it twice has the same result.
 
-Version 1.9.1 also drops the display-only `MSG_MISSED_EFFECT` notification (120). Negated activations, disabled effects, chain resolution and legal actions remain visible. Skip `None` when using `public_message` on individual packets. For training, use the stream filter below and index action labels after filtering.
+Version 1.9.1 drops `MSG_RANDOM_SELECTED` (81) and `MSG_MISSED_EFFECT` (120). Engines may report a random selection before or after a shuffle, or only report the moves. Reveals, shuffles, moves, negations, chain resolution and legal actions remain visible. Skip `None` when using `public_message` on individual packets. For training, use the stream filter below and index action labels after filtering.
 
 ```python
 from ladder_sdk import public_messages

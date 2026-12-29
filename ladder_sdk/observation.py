@@ -76,10 +76,13 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     """Normalize a routed (message id, payload) pair for SDK 1.9.
 
     Used by both SDK interfaces. Offline readers should call this before
-    tracking cards or building history. A display-only missed-trigger
-    notice returns None. Reapplying the filter to retained pairs is safe.
+    tracking cards or building history. Missed-trigger and random-selection
+    notices return None. Reapplying the filter to retained pairs is safe.
     """
-    if msg == C.MSG_MISSED_EFFECT:
+    # Random selection can occur on either side of a shuffle. Some
+    # clients publish only the actual moves. Keep all confirmed cards,
+    # shuffles and moves in their own order, without a made-up slot.
+    if msg in (C.MSG_MISSED_EFFECT, C.MSG_RANDOM_SELECTED):
         return None
     body = bytes(body)
     if msg == C.MSG_MOVE:

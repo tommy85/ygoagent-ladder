@@ -165,16 +165,37 @@ def test_move_hides_only_the_reason():
         assert public_message(msg, body) == (msg, body)
 
 
-def test_missed_notice_is_not_an_action_or_a_chain_outcome():
-    missed = C.MSG_MISSED_EFFECT, bytes.fromhex("00100005748fc102")
+@pytest.mark.parametrize("message, body", [
+    (C.MSG_MISSED_EFFECT, bytes.fromhex("00100005748fc102")),
+    (C.MSG_RANDOM_SELECTED, bytes.fromhex("010100012108")),
+    (C.MSG_RANDOM_SELECTED, bytes.fromhex("00020140020801400308")),
+])
+def test_notices_are_not_actions_or_chain_outcomes(message, body):
+    notice = message, body
     retained = [(C.MSG_CHAIN_NEGATED, b"\x01"), (C.MSG_CHAIN_DISABLED, b"\x02"),
                 (C.MSG_CHAIN_SOLVED, b"\x01"), (C.MSG_CHAIN_END, b""),
                 (C.MSG_HINT, bytes.fromhex("0800a3a95705")),
                 (C.MSG_SELECT_YESNO, b"\x00" + words(42))]
-    assert public_message(*missed) is None
-    packets = [missed, *retained[:2], missed, *retained[2:], missed]
+    assert public_message(*notice) is None
+    packets = [notice, *retained[:2], notice, *retained[2:], notice]
     assert list(public_messages(iter(packets))) == retained
     assert list(public_messages(public_messages(packets))) == retained
+
+
+def test_random_positions_never_link_the_reveal_to_a_hidden_hand():
+    # An unordered group can contain duplicates. The game can report
+    # the draw on either side of the shuffle, or echo the event twice.
+    group = (C.MSG_CONFIRM_CARDS, bytes([1,0,3]) + b"".join(
+        struct.pack("<I3B",code,0,C.LOCATION_DECK,i) for i,code in enumerate((7,7,11))))
+    choice = C.MSG_RANDOM_SELECTED, bytes([1,1,0,C.LOCATION_DECK,2,8])
+    shuffle = C.MSG_SHUFFLE_DECK, b"\x00"
+    move = C.MSG_MOVE, words(0,0x08000100,0x08000200,0)
+    decision = C.MSG_SELECT_YESNO, b"\x01" + words(42)
+    for prefix in ([choice,shuffle],[shuffle,choice],[choice,choice,shuffle],[shuffle]):
+        current = list(public_messages([group,*prefix,move,decision]))
+        assert current == [group,shuffle,move,decision]
+        assert [r.code for r in revealed_cards(*current[0],1)] == [7,7,11]
+        assert not revealed_cards(*current[0],0)
 
 
 @pytest.mark.parametrize("mask", [0, C.QUERY_REASON, C.QUERY_REASON_CARD, C.QUERY_REASON | C.QUERY_REASON_CARD])
@@ -236,6 +257,8 @@ def test_training_matches_the_board_path_and_raw_path(raw):
         (C.MSG_START, bytes([0, 5]) + struct.pack("<2i4H", 8000, 8000, 40, 0, 40, 0)),
         (C.MSG_NEW_TURN, bytes([0])),
         (C.MSG_MISSED_EFFECT, bytes.fromhex("00100005748fc102")),
+        (C.MSG_RANDOM_SELECTED, bytes.fromhex("000101011a08")),
+        (C.MSG_RANDOM_SELECTED, bytes.fromhex("00020140020801400308")),
         (C.MSG_MOVE, words(44, 0x08000100, 0x01000400, 0x801)),
         (C.MSG_UPDATE_CARD, bytes([0, 4, 0]) + segment(C.QUERY_CODE | C.QUERY_REASON, 44, 0x801)),
         (C.MSG_SELECT_YESNO, bytes([0]) + words(44 * 16 + 3)),
@@ -243,7 +266,7 @@ def test_training_matches_the_board_path_and_raw_path(raw):
     for msg, body in messages:
         match._receive(P.STOC.GAME_MSG, bytes([msg]) + body)
     expected = list(public_messages(messages))
-    assert all(msg != C.MSG_MISSED_EFFECT for msg, _ in expected)
+    assert all(msg not in (C.MSG_MISSED_EFFECT, C.MSG_RANDOM_SELECTED) for msg, _ in expected)
     assert (decisions[0] if raw else seen) == expected
     assert sent == [words(1)]
 
