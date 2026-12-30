@@ -2,11 +2,14 @@
 
 import argparse
 import contextlib
+import hashlib
 import importlib
+import importlib.util
 import json
 import operator
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import random
 import signal
 import sys
@@ -42,22 +45,47 @@ def read_decks(paths):
     return decks
 
 
+class AgentImportError(SystemExit):
+    """A safe diagnostic from the SDK, distinct from an agent calling sys.exit()."""
+
+
 def load(name):
     """name: a module, or the path of a Python file."""
     path = Path(name)
-    folder, module = (path.resolve().parent, path.stem) if path.suffix == ".py" else (os.getcwd(), name)
+    explicit = path.suffix == ".py"
+    folder, module = (path.resolve().parent, path.stem) if explicit else (os.getcwd(), name)
+    if explicit and not path.is_file():
+        raise AgentImportError(say(f"找不到 --agent 文件 {name}。",f"No such --agent file {name}.",
+                                   f"--agent のファイル {name} が見つかりません。"))
     sys.path.insert(0, str(folder))
     wanted = module
     try:
-        module = importlib.import_module(module)
+        if explicit:
+            # An already imported module or a file in the current
+            # directory with the same stem is not the requested agent.
+            key = "_ladder_agent_"+hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+            spec = importlib.util.spec_from_file_location(key,path.resolve())
+            if spec is None or spec.loader is None:
+                raise ImportError("invalid Python module path")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[key] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(key,None)
+                raise
+        else:
+            module = importlib.import_module(module)
     except ModuleNotFoundError as problem:
-        if problem.name != wanted:  # something the agent itself imports
+        if explicit or problem.name != wanted:  # something the agent itself imports
             raise
-        raise SystemExit(say(f"{folder} 里没有 {wanted}.py。--agent 写你的模块名，先试跑可以用自带的 example_agent",
+        raise AgentImportError(say(f"{folder} 里没有 {wanted}.py。--agent 写你的模块名，先试跑可以用自带的 example_agent",
                              f"there is no {wanted}.py in {folder}. --agent names your module; example_agent comes with the SDK",
                              f"{folder} に {wanted}.py がありません。--agent には自分のモジュール名を書きます。example_agent は付属しています")) from None
     if not callable(getattr(module, "choose", None)) and not callable(getattr(module, "open_seat", None)):
-        raise SystemExit(say(f"{name} 里没有 choose(state) 函数", f"{name} has no choose(state) function", f"{name} に choose(state) 関数がありません"))
+        raise AgentImportError(say(f"请在 {name} 中实现 choose(state) 或 open_seat(info)。",
+                                   f"Define choose(state) or open_seat(info) in {name}.",
+                                   f"{name} に choose(state) または open_seat(info) を実装してください。"))
     return module
 
 
@@ -367,24 +395,75 @@ def play(args):
 
 
 def check(args):
-    """Ask the server whether the decks may play, and replay recorded games through the agent. Needs no account."""
-    from .checking import replay_recorded
-    lobby = Lobby(args.server, ca_file=args.ca_file) if args.server else None
+    """A server is only needed for explicit online deck or catalogue checks."""
+    from .checking import check_agent, replay_recorded
+    from .validation import CheckError
+    offline = getattr(args,"offline",False)
+    quick = getattr(args,"quick",False)
+    machine = getattr(args,"json",False)
+    if offline and args.deck:
+        raise CheckError("offline_deck",say("离线检查请去掉 --deck。核验卡组参赛资格需要 --server 和 --ladder。",
+                                            "Omit --deck offline. Check eligibility separately with --server and --ladder.",
+                                            "オフラインでは --deck を外してください。デッキの参加資格は --server と --ladder で確認します。"))
+    lobby = Lobby(args.server, ca_file=args.ca_file) if args.server and not offline else None
     refused = False
+    decks = []
     if args.deck:
         if not lobby or not args.ladder:
-            raise SystemExit(say("检查卡组要写 --server 和 --ladder", "checking decks needs --server and --ladder", "デッキの確認には --server と --ladder が必要です"))
-        answer = lobby.check(args.ladder, read_decks(args.deck))
+            raise CheckError("deck_options",say("检查卡组要写 --server 和 --ladder", "checking decks needs --server and --ladder", "デッキの確認には --server と --ladder が必要です"))
+        try:
+            available = read_decks(args.deck)
+        except SystemExit as exc:
+            raise CheckError("deck_file",str(exc),hook="--deck") from exc
+        answer = lobby.check(args.ladder, available)
         for deck in answer["decks"]:
             refused |= not deck["ok"]
+            decks.append(dict(name=deck["name"],ok=deck["ok"],problems=[p[LANGUAGE] for p in deck["problems"]]))
             kind = (deck["kind"] or {}).get(LANGUAGE, "")
             print(say(f"卡组 {deck['name']}（{kind}）：可以参赛", f"deck {deck['name']} ({kind}): may play", f"デッキ {deck['name']}（{kind}）：参加できます") + second(deck) if deck["ok"] else
                   say(f"卡组 {deck['name']}：不合规", f"deck {deck['name']}: may not play", f"デッキ {deck['name']}：参加できません"))
             for problem in deck["problems"]:
                 print("  " + problem[LANGUAGE])
-    module = load(args.agent)
-    cards = args.cards or (lobby.card_database(CACHE) if lobby else CACHE / "cards.cdb")
-    decisions, seconds = replay_recorded(module, cards)
+    sample = None if args.agent is not None else ("example_agent.py" if Path("example_agent.py").is_file() else "builtin")
+    try:
+        if sample == "builtin":
+            module = SimpleNamespace(choose=lambda state: 0)
+        else:
+            module = load(args.agent or sample)
+    except (Exception,SystemExit) as exc:
+        hint = say("请检查 --agent 指定的文件、模型依赖以及 choose(state) 或 open_seat(info) 入口。",
+                   "Check the --agent path, model dependencies and the choose(state) or open_seat(info) entry point.",
+                   "--agent のパス、モデルの依存関係、choose(state) または open_seat(info) を確認してください。")
+        if isinstance(exc,ModuleNotFoundError) and exc.name:
+            hint += " " + say("缺少模块 ", "Missing module ", "不足しているモジュール ") + exc.name
+        elif isinstance(exc,AgentImportError):
+            hint = str(exc)
+        raise CheckError("import",hint,hook="--agent",actual=type(exc).__name__) from exc
+    cards = args.cards or (lobby.card_database(CACHE) if lobby else None)
+    if sample and not machine:
+        print(say(f"正在自检 {sample}。用 --agent 指定你的程序。",
+                  f"Self-test with {sample}. Use --agent to check your program.",
+                  f"{sample} で自己テストします。自分のプログラムは --agent で指定してください。"))
+    if quick or machine or offline:
+        report = check_agent(module,cards=cards,quick=quick)
+        if machine:
+            result = dict(report.as_dict(),ok=not refused,sample=sample,decks=decks)
+            if refused:
+                result.update(code="deck_refused",hook="--deck",
+                              hint=say("请按 decks 的 problems 修改卡组。","Correct the deck issues listed in decks[].problems.",
+                                       "decks[].problems に従ってデッキを修正してください。"))
+            return result
+        decisions,seconds = report.decisions,report.seconds
+        if quick:
+            print(say(f"{report.interface} 快检通过，先攻和后攻共 {report.responses} 个询问。去掉 --quick 可检查完整录像和 game_over。",
+                      f"{report.interface} passed {report.responses} prompts across both opening seats. Omit --quick to include game_over.",
+                      f"{report.interface} は両席の序盤で {report.responses} 件の質問を通過しました。game_over の確認には --quick を外します。"))
+        else:
+            print(say(f"{report.interface} 已验证 {report.completed} 局共 {report.responses} 个询问。",
+                      f"{report.interface} passed {report.responses} prompts in {report.completed} complete games.",
+                      f"{report.interface} は {report.completed} 局で {report.responses} 件の質問を通過しました。"))
+    else:
+        decisions, seconds = replay_recorded(module, cards)
     average = f"{seconds / max(1, decisions) * 1000:.1f}"
     print(say(f"通过：{decisions} 次决策，平均每次 {average} 毫秒", f"passed: {decisions} decisions, {average} ms each", 
               f"合格：{decisions} 回の選択、平均 {average} ミリ秒"))
@@ -402,8 +481,11 @@ def main():
                                                                    "グループでの名前か番号。管理者だけに表示されます"))
     register.add_argument("--key-file", default="key.txt")
     tested = commands.add_parser("check", help=say("用录制的对局在本地检查 agent", "test the agent offline on recorded games", "記録したデュエルでエージェントを確認する"))
-    tested.add_argument("--agent", default="example_agent")
-    tested.add_argument("--cards", type=Path, help=say("cards.cdb 文件，不写就从天梯下载", "a cards.cdb; otherwise it is fetched from the ladder", "cards.cdb のファイル。省略するとラダーから取得します"))
+    tested.add_argument("--agent", help=say("模块名或 .py 路径，默认运行示例", "module or .py path, defaults to the example", "モジュール名か .py パス。省略時はサンプル"))
+    tested.add_argument("--offline",action="store_true",help=say("SDK 不连接天梯，忽略 LADDER_URL", "skip server access, ignoring LADDER_URL", "LADDER_URL を無視し、サーバーに接続しません"))
+    tested.add_argument("--quick",action="store_true",help=say("先攻和后攻各跑两个回合", "replay two turns from each starting seat", "先攻と後攻それぞれの 2 ターンを再生"))
+    tested.add_argument("--json",action="store_true",help=say("将检查报告以 JSON 写入标准输出", "write a JSON report to stdout", "確認結果を JSON で標準出力に書き出します"))
+    tested.add_argument("--cards", type=Path, help=say("本地 cards.cdb，内置录像可省略", "local cards.cdb, optional for the built-in replays", "ローカルの cards.cdb。付属記録では省略可"))
     tested.add_argument("--ladder", choices=["md", "ocg"], help=say("检查卡组时，按哪个天梯的规则", "whose rules the decks are checked by", "デッキをどのラダーの規則で確認するか"))
     tested.add_argument("--deck", action="append", help=say("顺便检查 .ydk 卡组能否参赛，可重复", "also check whether a .ydk deck may play, may be repeated", ".ydk デッキが参加できるかも確認する。複数指定可"))
     online = commands.add_parser("play", help=say("上线参赛", "go online and play", "オンラインで参加する"))
@@ -421,7 +503,7 @@ def main():
         "only: the partner only. Matches against the partner are not rated",
         "練習相手と対戦するか。auto（既定）：参加者がいれば参加者と、いなければ練習相手と。never：参加者とだけ。only：練習相手とだけ。練習相手とのマッチはレートに反映されません"))
     for command in (register, online, tested):
-        command.add_argument("--server", default=SERVER, required=not SERVER and command is not tested, help=say("天梯网址", "ladder address", "ラダーの URL"))
+        command.add_argument("--server", default=None if command is tested else SERVER, required=not SERVER and command is not tested, help=say("天梯网址", "ladder address", "ラダーの URL"))
         command.add_argument("--ca-file", help=say("自签证书文件", "CA file for a private certificate", "自己署名証明書のファイル"))
     args = parser.parse_args()
     try:
@@ -438,7 +520,27 @@ def main():
             if answer["status"] == "pending":
                 print(say("管理员审批通过后就能参赛", "you can play once the administrator approves the account", "管理者の承認後に参加できます"))
         elif args.command == "check":
-            check(args)
+            from .validation import CheckError
+            if args.deck and not args.server and not args.offline:
+                args.server = SERVER
+            try:
+                with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
+                    report = check(args)
+            except CheckError as error:
+                if not args.json:
+                    raise SystemExit(str(error)) from None
+                report = error.as_dict()
+            except (LobbyError,OSError) as error:
+                if not args.json:
+                    raise
+                report = CheckError("server",say("请检查 --server 和 --ca-file，单独检查模型请用 --offline。",
+                                                  "Check --server and --ca-file or use --offline for the agent only.",
+                                                  "--server と --ca-file を確認するか --offline を使ってください。"),
+                                    actual=type(error).__name__,hook="--server").as_dict()
+            if args.json:
+                print(json.dumps(report,ensure_ascii=False))
+                if not report["ok"]:
+                    raise SystemExit(1)
         else:
             play(args)
     except FileNotFoundError as problem:

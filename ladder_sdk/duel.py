@@ -115,7 +115,7 @@ class Match:
         name = "".join(c if ord(c) <= 0xFFFF else "?" for c in self.name)  # the protocol has 16 bits for a character
         client = NetDuelClient(
             self.assignment["host"], self.assignment["port"], name, deck["main"], deck["extra"],
-            agent, seed=random.getrandbits(32), timeout=CONNECT, max_options=len(self.cards.cards),
+            agent, seed=random.getrandbits(32), timeout=CONNECT, max_options=len(self.cards.cards) if self.cards is not None else 0,
             card_pool=self.cards, password=self.assignment["code"], allow_match_mode=True,
             track_board=not agent.open, selection_parser=agent.answer if agent.open else None)
         client.ctx.full_phase_menu = True

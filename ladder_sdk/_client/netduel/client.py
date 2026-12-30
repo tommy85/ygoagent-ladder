@@ -538,6 +538,7 @@ class NetDuelClient:
             actions=actions,
             board=self.board,
             turn=self.result.turns,
+            turn_player=self.board.turn_player,
             phase=self.ctx.current_phase,
             lp=tuple(self._lp),
             extra={

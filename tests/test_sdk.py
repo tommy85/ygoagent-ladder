@@ -446,7 +446,9 @@ def test_the_command_line(tmp_path):
         return done.returncode, done.stdout + done.stderr
 
     assert run("--version") == (0, __version__ + "\n")
-    for arguments, words in ((("check", "--agent", "my_agent"), "there is no my_agent.py"), (("check",), "no card database yet"),
+    status, output = run("check")
+    assert status == 0 and "passed" in output and not list(tmp_path.iterdir())
+    for arguments, words in ((("check", "--agent", "my_agent"), "there is no my_agent.py"),
                              (("check", "--deck", "x.ydk"), "--server and --ladder"),
                              (("check", "--server", "http://x", "--ladder", "md", "--deck", "x.ydk"), "cannot read the deck x.ydk"),
                              (("play", "--ladder", "md", "--name", "x", "--version", "1", "--deck", "x.ydk"), "--server")):
