@@ -64,7 +64,8 @@ if [ -n "$engine" ]; then
     [ "$(readlink -f "$engine")" = "$(readlink -f "$root/engine")" ] || echo "$version" > "$root/ENGINE"
 fi
 rsync -a --delete --exclude .git --exclude runtime --exclude .venv "$gateway/" "$root/gateway/"
-rsync -a --delete --exclude .git --exclude __pycache__ "$here/" "$root/ladder/"
+# DuelFrame publishes its verified data snapshots independently of server releases.
+rsync -a --delete --exclude .git --exclude __pycache__ --exclude /web/static/duelframe/ "$here/" "$root/ladder/"
 python3 "$root/ladder/tools/build_sdk.py" "$root/ladder/dist/sdk.zip"
 [ -z "$windbot" ] || [ "$windbot" = installed ] || rsync -a --delete "$windbot/" "$root/windbot/"
 chown -R root:root "$root" && chmod -R go-w "$root" && chmod -R a+rX "$root"
