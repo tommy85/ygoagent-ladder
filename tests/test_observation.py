@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ladder_sdk import SeatHistory, public_message, public_messages, revealed_cards
+from ladder_sdk import CheckError, SeatHistory, public_message, public_messages, revealed_cards, validate_response
 from ladder_sdk._client.netduel import constants as C
 from ladder_sdk._client.netduel.actions import LegalAction
 from ladder_sdk._client.netduel.board import ShadowBoard, parse_query_segments
@@ -243,6 +243,42 @@ def test_notices_are_not_actions_or_chain_outcomes(message, body):
     assert list(public_messages(public_messages(packets))) == retained
 
 
+@pytest.mark.parametrize("player",[0,1])
+def test_only_the_text_hint_is_suppressed(player):
+    hints = [(C.MSG_HINT,bytes([kind,player])+words(1234)) for kind in range(1,12)]
+    kept = [pair for pair in hints if pair[1][0]!=C.HINT_MESSAGE]
+    assert public_message(*hints[1]) is None
+    assert list(public_messages(hints)) == kept
+    assert list(public_messages(kept)) == kept
+    # A textual UI notice cannot cause an extra shuffle boundary.
+    shuffle,move,*_,end = search_packets(player)
+    assert list(public_messages([shuffle,hints[1],move,end])) == [move,end]
+    assert list(public_messages([shuffle,hints[2],move,end])) == [shuffle,hints[2],move,end]
+
+
+@pytest.mark.parametrize("player",[0,1])
+@pytest.mark.parametrize("forced",[0,1])
+def test_chain_keeps_all_rows_and_reply_indices_but_zeroes_both_timing_masks(player,forced):
+    option = struct.pack("<2BI4BI", 0,forced,123,player,16,7,5,123*16+2)
+    header = bytes([player,2,0x7f])
+    msg = C.MSG_SELECT_CHAIN
+    correct = (msg,header+bytes(8)+option*2)
+    for masks in ((0x8001,6154),(0xffffffff,0),(0,0)):
+        pair = msg,header+words(*masks)+option*2
+        assert public_message(*pair)==correct
+        assert list(public_messages([pair]))==[correct]
+        for n in (0,1):
+            validate_response(*correct,words(n))
+        with pytest.raises(CheckError):
+            validate_response(*correct,words(2))
+        if forced:
+            with pytest.raises(CheckError):
+                validate_response(*correct,words(0xffffffff))
+        else:
+            validate_response(*correct,words(0xffffffff))
+    assert list(public_messages([correct]))==[correct]
+
+
 def test_random_positions_never_link_the_reveal_to_a_hidden_hand():
     # An unordered group can contain duplicates. The game can report
     # the draw on either side of the shuffle, or echo the event twice.
@@ -264,14 +300,120 @@ def main_group(owner, cards, indices):
         struct.pack("<I3B", code, owner, C.LOCATION_DECK, i) for code,i in zip(cards,indices))
 
 
-def search_packets(player, *, known=False):
+def search_packets(player, *, known=False, sequence=0):
     hand = bytes([player, C.LOCATION_HAND])
     shuffle = C.MSG_SHUFFLE_DECK, bytes([player])
     move = C.MSG_MOVE, struct.pack("<I8BI", 77 if known else 0,
-                                   player,1,14,8,player,2,2,10,0)
+                                   player,1,sequence,8,player,2,2,10,0)
     return [shuffle,move,(C.MSG_UPDATE_CARD, hand + b"\x02" + words(4)),
             (C.MSG_SHUFFLE_HAND, bytes([player,3])+bytes(12)),
             (C.MSG_UPDATE_DATA, hand+words(4,4,4)),shuffle]
+
+
+@pytest.mark.parametrize("owner",[0,1])
+@pytest.mark.parametrize("known",[False,True])
+def test_unordered_deck_exit_uses_no_physical_address(owner,known):
+    shuffle,expected,*_ = search_packets(owner,known=known)
+    for index in (0,14,36,37):
+        _,move,*_ = search_packets(owner,known=known,sequence=index)
+        assert list(public_messages([move])) == [expected]
+        assert list(public_messages([shuffle,move,shuffle])) == [expected,shuffle]
+        assert list(public_messages([expected,shuffle])) == [expected,shuffle]
+    for loc in (2,4,8,16,32,64,0x84,0xc0):
+        move = C.MSG_MOVE,struct.pack("<I8BI",123,owner,loc,9,8,owner,16,3,5,0)
+        assert list(public_messages([move])) == [move]
+    for source,dest in ((1,1),(5,16),(8,1),(10,1)):
+        move = C.MSG_MOVE,struct.pack("<I8BI",123,owner,1,9,source,owner,dest,3,5,0)
+        assert list(public_messages([move])) == [move]
+
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_known_deck_position_is_preserved_until_a_real_invalidation(owner):
+    shuffle,move,*_ = search_packets(owner,sequence=37)
+    canonical = search_packets(owner)[1]
+    ask = C.MSG_SELECT_YESNO,bytes([owner])+words(123)
+    for boundary in ((C.MSG_CONFIRM_DECKTOP,bytes([owner,1])+struct.pack("<I3B",77,owner,1,37)),
+                     (C.MSG_UPDATE_CARD,bytes([owner,1,37])+segment(C.QUERY_CODE,77)),
+                     (C.MSG_MOVE,struct.pack("<I8BI",77,owner,2,1,8,owner,1,37,8,0))):
+        assert list(public_messages([boundary,ask,move])) == [boundary,ask,move]
+        history = SeatHistory()
+        assert list(history.feed(*boundary))==[boundary]
+        assert list(history.feed(*ask))==[ask]
+        assert list(history.feed(*shuffle))==[shuffle]
+        assert list(history.feed(*move))==[canonical]
+    reverse = C.MSG_REVERSE_DECK,b""
+    assert list(public_messages([reverse,move,reverse,move]))==[reverse,move,reverse,canonical]
+
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_display_ordinals_and_empty_updates_do_not_expose_a_deck_slot(owner):
+    _,move,*_ = search_packets(owner,sequence=37)
+    public = search_packets(owner)[1]
+    mixed = C.MSG_CONFIRM_CARDS, bytes([1-owner,0,2])+struct.pack(
+        "<I3BI3B",33,owner,C.LOCATION_HAND,5,77,owner,C.LOCATION_DECK,14)
+    two_decks = C.MSG_CONFIRM_CARDS, bytes([owner,0,2])+struct.pack(
+        "<I3BI3B",33,1-owner,C.LOCATION_DECK,5,77,owner,C.LOCATION_DECK,37)
+    for prior in (mixed,two_decks,main_group(owner,[77,81],[13,37]),
+                  (C.MSG_UPDATE_CARD,bytes([owner,1,37])+words(4)),
+                  (C.MSG_UPDATE_DATA,bytes([owner,1])+words(4)),
+                  (C.MSG_DECK_TOP,bytes([owner,0])+words(77|0x80000000))):
+        assert list(public_messages([prior,move]))==[public_message(*prior),public]
+    top = C.MSG_CONFIRM_DECKTOP,bytes([owner,1])+struct.pack("<I3B",77,owner,1,37)
+    assert list(public_messages([top,mixed,move]))[-1]==move
+
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_draw_swap_and_secret_sort_expire_only_the_affected_positions(owner):
+    _,move,*_ = search_packets(owner,sequence=37)
+    public = search_packets(owner)[1]
+    top = C.MSG_CONFIRM_DECKTOP,bytes([owner,1])+struct.pack("<I3B",77,owner,1,37)
+    for p in (0,1):
+        for event in ((C.MSG_DRAW,bytes([p,1])+words(0)),
+                      (C.MSG_SWAP_GRAVE_DECK,bytes([p])),
+                      (C.MSG_MOVE,struct.pack("<I8BI",0,p,1,37,8,p,1,37,8,0))):
+            assert list(public_messages([top,event,move]))[-1]==(move if p!=owner else public)
+    assert list(public_messages([top,move,move]))==[top,move,public]
+
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_partial_draw_preserves_the_other_known_positions_across_questions(owner):
+    start = C.MSG_START,bytes([owner,5])+struct.pack("<2i4H",8000,8000,38,2,38,4)
+    top = C.MSG_CONFIRM_DECKTOP,bytes([owner,2])+struct.pack(
+        "<I3BI3B",77,owner,1,37,91,owner,1,36)
+    draw = C.MSG_DRAW,bytes([owner,1])+words(77)
+    ask = C.MSG_SELECT_YESNO,bytes([owner])+words(5)
+    keep = search_packets(owner,sequence=36)[1]
+    query = C.MSG_UPDATE_CARD,bytes([owner,1,36])+segment(C.QUERY_CODE,91)
+    for prefix in ([top],[start,top],[start,query]):
+        stream = [*prefix,draw,ask,keep]
+        assert list(public_messages(stream))==stream
+        a = SeatHistory()
+        for event in stream[:-1]:
+            list(a.feed(*event))
+        assert list(a.feed(*keep))==[keep]
+        assert list(a.feed(*search_packets(owner,sequence=17)[1])) == [search_packets(owner)[1]]
+    # A returned card at the bottom stays there when the top card leaves.
+    bottom = C.MSG_MOVE,struct.pack("<I8BI",33,owner,16,0,5,owner,1,0,8,0)
+    after = list(public_messages([start,bottom,draw,search_packets(owner,sequence=21)[1]]))
+    assert after[-1]==search_packets(owner,sequence=1)[1]
+
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_unidentified_move_cannot_take_the_plaintext_from_a_known_slot(owner):
+    top = C.MSG_CONFIRM_DECKTOP,bytes([owner,2])+struct.pack("<I3BI3B",77,owner,1,0,91,owner,1,37)
+    def move(i):
+        return search_packets(owner,sequence=i)[1]
+    # Sequence zero already identifies 77. Positions 12 and 20 are
+    # interchangeable, and their departure shifts 37 to 36.
+    for i in (12,20):
+        stream = list(public_messages([top,move(i),move(36)]))
+        assert stream==[top,move(1),move(36)]
+        assert list(public_messages(stream))==stream
+    board = ShadowBoard()
+    board.start(1-owner,[11]*38,[])
+    for packet in public_messages([top,move(20)]):
+        board.apply(*packet)
+    assert board.disclosure.known_slots(1-owner,owner,1)=={0:77,36:91}
 
 
 @pytest.mark.parametrize("owner", [0, 1])
@@ -554,7 +696,9 @@ def test_training_matches_the_board_path_and_raw_path(raw):
         (C.MSG_MISSED_EFFECT, bytes.fromhex("00100005748fc102")),
         (C.MSG_RANDOM_SELECTED, bytes.fromhex("000101011a08")),
         (C.MSG_RANDOM_SELECTED, bytes.fromhex("00020140020801400308")),
-        (C.MSG_MOVE, words(44, 0x08000100, 0x01000400, 0x801)),
+        (C.MSG_HINT,bytes([C.HINT_MESSAGE,0])+words(123)),
+        (C.MSG_HINT,bytes([C.HINT_SELECTMSG,0])+words(456)),
+        (C.MSG_MOVE, words(44, 0x08250100, 0x01000400, 0x801)),
         (C.MSG_UPDATE_CARD, bytes([0, 4, 0]) + segment(C.QUERY_CODE | C.QUERY_REASON, 44, 0x801)),
         (C.MSG_SELECT_YESNO, bytes([0]) + words(44 * 16 + 3)),
     ]
@@ -702,6 +846,9 @@ def test_elimination_requires_an_active_selection_through_the_departure(what):
 
 def test_every_packaged_example_is_already_normalized():
     for game in json.loads(gzip.decompress(RECORDED.read_bytes())):
+        raw = [bytes.fromhex(text) for text in game["messages"]]
+        packets = [(data[0],data[1:]) for data in raw]
+        assert list(public_messages(packets))==packets
         for text in game["messages"]:
             data = bytes.fromhex(text)
             assert public_message(data[0], data[1:]) == (data[0], data[1:])

@@ -130,7 +130,9 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
 
     Use before updating the board. For a model's history, use
     public_messages on the ordered stream from the start of the duel.
-    Missed-trigger and random-selection notices return None.
+    Text-only hints, missed triggers and random-selection notices return
+    None. Main-deck position evidence spans messages, so use SeatHistory
+    or public_messages for training and model input.
     """
     # Random selection can occur on either side of a shuffle. Some
     # clients publish only the actual moves. Keep all confirmed cards,
@@ -138,12 +140,20 @@ def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     if msg in (C.MSG_MISSED_EFFECT, C.MSG_RANDOM_SELECTED):
         return None
     body = bytes(body)
+    if msg == C.MSG_HINT and len(body) == 6 and body[0] == C.HINT_MESSAGE:
+        return None
     if msg == C.MSG_CONFIRM_CARDS:
         body = _deck_group(body)
     elif msg == C.MSG_SELECT_IDLECMD:
         body = _idle_menu(body)
     elif msg == C.MSG_SELECT_CARD:
         body = _attack_target(body)
+    elif msg == C.MSG_SELECT_CHAIN:
+        # The two timing masks have no equivalent on the MD client.
+        # The special count and every candidate byte, including flags,
+        # descriptions and repeated rows, are part of the decision.
+        if len(body) >= 11 and body[0] < 2 and len(body) == 11 + 14 * body[1]:
+            body = body[:3] + bytes(8) + body[11:]
     elif msg == C.MSG_MOVE:
         if len(body) != 16:
             raise ValueError("expected a 16-byte MOVE payload")
@@ -165,7 +175,11 @@ class SeatHistory:
 
     def __init__(self):
         self.pending = []
+        # A mixed reveal protects the next shuffle without establishing
+        # any physical position in the deck. Keep these facts separate.
         self.ordered = set()
+        self._slots = [set(),set()]
+        self._deck_size = [None,None]
         self.reversed = False
         self.transfer = self.shuffle = None
 
@@ -195,9 +209,78 @@ class SeatHistory:
                 return owner, index, msg
         return None
 
+    def _packet(self, msg, body):
+        """Project one packet before either board or policy consumes it."""
+        pair = public_message(msg,body)
+        if pair is None:
+            return None
+        msg,body = pair
+        if (msg == C.MSG_MOVE and body[4] < 2 and body[5] == C.LOCATION_DECK
+                and body[9] != C.LOCATION_DECK and body[7] in (
+                    C.POS_FACEDOWN_ATTACK, C.POS_FACEDOWN_DEFENSE, C.POS_FACEDOWN)
+                and not self.reversed):
+            slots = self._slots[body[4]]
+            if body[6] not in slots:
+                # Choose the first anonymous slot between the same two
+                # known positions. This shifts precisely the same visible
+                # cards and cannot borrow an identity at sequence zero.
+                sequence = max((n+1 for n in slots if n<body[6]),default=0)
+                return msg, body[:6] + bytes([sequence]) + body[7:]
+        return pair
+
+    def _positions(self, msg, body):
+        """Track only addresses already visible to this participant."""
+        if msg == C.MSG_START:
+            self._slots = [set(),set()]
+            self._deck_size = list(struct.unpack_from("<H2xH",body,10)) if len(body)==18 else [None,None]
+        elif msg == C.MSG_REVERSE_DECK:
+            self._slots = [set(),set()]
+        elif msg in (C.MSG_SHUFFLE_DECK, C.MSG_SWAP_GRAVE_DECK):
+            if body and body[0]<2:
+                self._slots[body[0]].clear()
+                if msg == C.MSG_SWAP_GRAVE_DECK:
+                    self._deck_size[body[0]] = None
+        elif msg == C.MSG_DRAW and len(body)>=2 and body[0]<2:
+            p,count = body[:2]
+            size = self._deck_size[p]
+            if size is None or count>size or len(body)!=2+4*count:
+                self._slots[p].clear()
+                self._deck_size[p] = None
+            else:
+                self._deck_size[p] = size-count
+                self._slots[p] = {i for i in self._slots[p] if i<size-count}
+        elif msg == C.MSG_MOVE:
+            owner,src,i = body[4:7]
+            player,dst,j = body[8:11]
+            if src==dst==C.LOCATION_DECK and owner==player and owner<2 and i==j and not any(body[:4]):
+                # The client does not receive a private deck permutation.
+                self._slots[owner].clear()
+                return
+            if src==C.LOCATION_DECK and owner<2:
+                self._slots[owner] = {n-(n>i) for n in self._slots[owner] if n!=i}
+                size = self._deck_size[owner]
+                self._deck_size[owner] = size-1 if size and i<size else None
+            if dst==C.LOCATION_DECK and player<2:
+                self._slots[player] = {n+(n>=j) for n in self._slots[player] if n<255} | {j}
+                size = self._deck_size[player]
+                self._deck_size[player] = size+1 if size is not None and j<=size else None
+        elif msg == C.MSG_CHAINING and len(body)>=16 and body[4]<2 and body[5]==C.LOCATION_DECK:
+            if any(body[:4]):
+                self._slots[body[4]].add(body[6])
+        elif msg in (C.MSG_UPDATE_CARD,C.MSG_UPDATE_DATA) and body[0]<2 and body[1]==C.LOCATION_DECK:
+            # Empty query segments and updates with no identity do not
+            # expose positions. _query has checked the segment lengths.
+            index,at = (body[2],3) if msg==C.MSG_UPDATE_CARD else (0,2)
+            while at<len(body):
+                size, = struct.unpack_from("<I",body,at)
+                if size>=12 and body[at+4]&C.QUERY_CODE and any(body[at+8:at+12]):
+                    self._slots[body[0]].add(index)
+                at += size
+                index += 1
+
     def feed(self, msg, body):
         """Receive one raw seat packet, yielding zero or more model packets."""
-        pair = public_message(msg,body)
+        pair = self._packet(msg,body)
         return () if pair is None else self._projected(*pair)
 
     def finish(self):
@@ -206,8 +289,9 @@ class SeatHistory:
         return rest
 
     def _projected(self, msg, body):
-        """Receive one packet after public_message. Hold only a possible
+        """Receive one packet after _packet. Hold only a possible
         shuffle, its single transfer and the associated hand refreshes."""
+        self._positions(msg,body)
         pair = msg, body
         last, self.transfer = self.transfer, self._transfer(self.transfer, msg, body)
         shuffle, self.shuffle = self.shuffle, None
@@ -223,11 +307,24 @@ class SeatHistory:
             self.reversed = not self.reversed
         elif msg in (C.MSG_CONFIRM_DECKTOP, C.MSG_CONFIRM_CARDS, C.MSG_CONFIRM_EXTRATOP):
             rows = confirmation_records(msg, body)
+            if msg == C.MSG_CONFIRM_DECKTOP and rows:
+                # A top reveal carries absolute positions, highest
+                # first. It also restores a size lost after a bulk swap.
+                p,_,top,_ = rows[0]
+                if all(side==p and z==C.LOCATION_DECK and i==top-j
+                       for j,(side,z,i,_) in enumerate(rows)):
+                    self._deck_size[p] = top+1
+            if msg != C.MSG_CONFIRM_CARDS or not (
+                    unordered_deck_group(rows) or all(z==C.LOCATION_DECK for _,z,_,_ in rows)):
+                for p,z,i,code in rows:
+                    if z == C.LOCATION_DECK and code:
+                        self._slots[p].add(i)
             # Keep mixed-zone confirmations as shuffle boundaries, including
             # groups from locations without an unordered projection.
             if msg != C.MSG_CONFIRM_CARDS or any(z != C.LOCATION_DECK for _,z,_,_ in rows):
                 self.ordered.update(p for p,z,_,_ in rows if z == C.LOCATION_DECK)
         elif msg == C.MSG_DECK_TOP and body:
+            # This event gives a distance from the top, not a list index.
             self.ordered.add(body[0])
         elif msg == C.MSG_MOVE and body[9] == C.LOCATION_DECK:
             # An anonymous return can still have a publicly identified

@@ -8,7 +8,7 @@ import time
 from ._client.netduel import constants as C, protocol as P
 from ._client.netduel.actions import SelectResult
 from ._client.netduel.client import DuelError, NetDuelClient
-from .observation import SeatHistory, public_message, revealed_cards
+from .observation import SeatHistory, revealed_cards
 from .text import say
 
 
@@ -65,8 +65,9 @@ class Agent:
                                     "open_seat(info) が返すオブジェクトには answer(messages) メソッドが必要です"))
 
     def observe_game_message(self, msg, body):
+        messages = self.history._projected(msg, bytes(body))
         if self.seat is not None:
-            self.heard.extend(self.history._projected(msg, bytes(body)))
+            self.heard.extend(messages)
         elif self.viewer is not None:
             self.reveals.extend(revealed_cards(msg, body, self.viewer))
 
@@ -144,7 +145,7 @@ class Match:
         if message is not None:
             # Apply the training projection before either the board or
             # the participant's message reader observes this packet.
-            pair = public_message(message, payload[1:])
+            pair = self.client.policy.history._packet(message, payload[1:])
             if pair is None:
                 return
             message, body = pair
