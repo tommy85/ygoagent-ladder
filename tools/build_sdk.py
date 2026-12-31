@@ -10,6 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = ("README.md", "README.en.md", "README.ja.md", "AGENTS.md", "AGENTS.en.md", "AGENTS.ja.md")
+REFERENCES = ("API.md", "API.en.md", "API.ja.md")
 
 
 def release_notes():
@@ -49,6 +50,13 @@ def contents():
     found = {name: ROOT / name for name in (
         "example_agent.py", "example.ydk", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"
     )}
+    # The archive's guides and an installed wheel should both resolve the
+    # API references printed by CheckError. Keep a single source per language.
+    for name in REFERENCES:
+        source = ROOT / "ladder_sdk" / name
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"missing ladder_sdk/{name}")
+        found[name] = found["ladder_sdk/" + name] = source
     for path in (ROOT / "ladder_sdk").rglob("*"):
         if (path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts
                 and (path.suffix == ".py" or path.name in GUIDES or path.name == "recorded.json.gz")):

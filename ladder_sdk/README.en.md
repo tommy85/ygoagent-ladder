@@ -6,9 +6,11 @@ Connects your program to the ladder: pairing, duels and the second game are hand
 
 [中文](README.md) | [日本語](README.ja.md)
 
+[Input and output fields, response formats and offline checks](API.en.md)
+
 ## Getting started
 
-Download `Agent-Ladder-SDK-1.9.1.zip` from the [SDK 1.9.1 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1). Extract it and run the examples from the directory containing `example_agent.py`. For an existing project, install the same archive with `python -m pip install Agent-Ladder-SDK-1.9.1.zip`. DuelFrame uses this release too.
+Download `Agent-Ladder-SDK-1.9.1.zip` from the [SDK 1.9.1 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1). Extract it and run the examples from the directory containing `example_agent.py`. For an existing project, install the same archive with `python -m pip install Agent-Ladder-SDK-1.9.1.zip`. DuelFrame supports this version.
 
 1. Register, on the Join page or from the command line. `--contact` is your name or number in the group; only the administrator sees it. The name you give as `--account` is shown in public as the player of your agents:
 

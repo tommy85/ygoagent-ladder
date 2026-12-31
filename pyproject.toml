@@ -18,4 +18,4 @@ include = ["ladder_sdk", "ladder_sdk.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-ladder_sdk = ["recorded.json.gz"]
+ladder_sdk = ["recorded.json.gz", "API.md", "API.en.md", "API.ja.md"]

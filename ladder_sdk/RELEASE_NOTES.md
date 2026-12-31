@@ -18,6 +18,12 @@
 
 ## 1.9.1 · 展示与候选识别 / Reveals and candidates / 公開情報と選択肢
 
+ZIP 内含三语接口手册 · API guides in the ZIP · ZIP 同梱の仕様書　`API.md` / `API.en.md` / `API.ja.md`
+
+- 新增离线快速检查、逐个场景检查和 JSON 错误提示。终端用 `check --list-cases` 查看全部场景，`check --scenarios` 逐个调用真实模型入口。通用卡名宣言需要本机 `--cards cards.cdb`。模型历史过滤纯文字 `HINT_MESSAGE`，其他提示按原语义保留。`MSG_SELECT_CHAIN` 的两个时机掩码置零，保留效果、候选和强制标志。
+- Added quick replays, individual offline scenarios and JSON error reports. Use `check --list-cases` and `check --scenarios` to exercise the real policy. Add `--cards cards.cdb` for a general declaration. Text-only `HINT_MESSAGE` events are omitted. Other hints keep their meaning. Both timing masks in `MSG_SELECT_CHAIN` are cleared. Effects, rows and mandatory flags remain.
+- 簡易リプレイ、独立したオフラインケース、JSON エラー報告を追加しました。`check --list-cases` で確認し、`check --scenarios` で実際のモデルを検証できます。一般の宣言には `--cards cards.cdb` を指定します。テキストのみの `HINT_MESSAGE` は除外し、その他のヒントは保持します。`MSG_SELECT_CHAIN` のタイミングマスクは両方 0 になり、効果、行、強制フラグは保持されます。
+
 ### 中文
 
 相对 1.9，Agent 可以在选牌前读取刚展示的手牌和额外卡组。已有的 `choose(state)` 和 `answer(messages)` 签名、动作顺序和回复格式保持不变。
