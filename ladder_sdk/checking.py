@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from ._client.netduel import constants as C, protocol as P
 from ._client.netduel.board import SELECT_MESSAGES
 from .duel import Match
+from .observation import public_message
 from .text import say
 from .validation import CheckError, _pool, _received, validate_response
 
@@ -101,6 +102,8 @@ class _Probe:
         self.report = CheckReport("open_seat" if self.low else "choose",quick)
         self.game = self.player = self.turn = self.packet = self.msg = self.round = self.step = None
         self.prompt_counts = Counter()
+        self.last_reply = None
+        self.calls = 0
         self.agent = SimpleNamespace()
         for hook in ("pick_deck","pick_turn","new_game","game_over",self.report.interface):
             func = getattr(module,hook,None)
@@ -128,9 +131,10 @@ class _Probe:
 
         def answer(messages):
             self.step = self.report.decisions+1
-            if not messages or messages[-1] != (self.msg,self.body):
+            if not messages or messages[-1] != public_message(self.msg,self.body):
                 raise CheckError("batch",say("请检查录制消息的分组。","Check the recorded message grouping.",
                                             "記録されたメッセージの区切りを確認してください。"),hook="SDK")
+            self.calls += 1
             response = _invoke("answer",method,messages)
             validate_response(self.msg,self.body,response,cards=self.cards)
             self.report.decisions += 1
@@ -145,6 +149,7 @@ class _Probe:
             raise CheckError("state",say("请检查单席录像与 SDK 版本。","Check the single-seat recording and SDK version.",
                                         "自席の記録と SDK のバージョンを確認してください。"),hook="SDK")
         before = [(id(a),vars(a).copy()) for a in state.actions]
+        self.calls += 1
         choice = _invoke("choose",self.module.choose,state)
         if (type(state.actions) is not list or len(state.actions)!=len(before)
                 or any(id(a)!=key or vars(a)!=fields for a,(key,fields) in zip(state.actions,before))):
@@ -166,6 +171,7 @@ class _Probe:
         if not self.low:
             validate_response(self.msg,self.body,data,cards=self.cards)
         self.sent = True
+        self.last_reply = data
         self.report.responses += 1
         self.prompt_counts[self.msg] += 1
 
@@ -173,16 +179,19 @@ class _Probe:
         pass
 
     def replay(self,game,number):
-        self.game,self.player,self.turn = number,int(not game["goes_first"]),0
+        packets = (bytes.fromhex(packet) for packet in game["messages"])
+        self.run(packets,number,int(not game["goes_first"]),game["deck"],"recorded",not self.report.quick)
+
+    def run(self,packets,number,player,deck,name,require_result):
+        self.game,self.player,self.turn = number,player,0
         self.packet = self.msg = self.round = self.step = None
-        assignment = dict(id=number,host="",port=0,code="",games=1,played=0,goes_first=game["goes_first"],
-                          deck=dict(game["deck"],name="recorded"))
+        assignment = dict(id=number,host="",port=0,code="",games=1,played=0,goes_first=player==0,
+                          deck=dict(deck,name=name))
         match = Match(assignment,self.agent,self.cards,"check")
         match.running,match.stream,match.client.stream = False,self,self
         self.report.games += 1
         self.report.players.append(self.player)
-        for i,packet in enumerate(game["messages"],1):
-            data = bytes.fromhex(packet)
+        for i,data in enumerate(packets,1):
             if self.report.quick and data[0] == C.MSG_NEW_TURN and self.turn == 2:
                 break  # Two whole turns of the recording, with no fabricated result.
             self.packet,self.msg,self.body = i,data[0],data[1:]
@@ -195,7 +204,7 @@ class _Probe:
                                             "質問への応答がありません。"),hook=self.report.interface)
         if match.played:
             self.report.completed += 1
-        elif not self.report.quick:
+        elif require_result:
             raise CheckError("recording",say("内置录像缺少终局。请重新安装 SDK。","Missing result. Reinstall the SDK.",
                                               "記録に終局がありません。SDK を再インストールしてください。"),hook="SDK")
         self.report.board_warnings += len(match.client.board_problems)

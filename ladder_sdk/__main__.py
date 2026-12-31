@@ -70,7 +70,10 @@ def load(name):
             module = importlib.util.module_from_spec(spec)
             sys.modules[key] = module
             try:
-                spec.loader.exec_module(module)
+                # A same-size edit inside the same second can leave a timestamp
+                # pyc looking current. An explicit path always means that source.
+                source = path.resolve()
+                exec(compile(source.read_bytes(),str(source),"exec",dont_inherit=True),module.__dict__)
             except BaseException:
                 sys.modules.pop(key,None)
                 raise
@@ -401,6 +404,26 @@ def check(args):
     offline = getattr(args,"offline",False)
     quick = getattr(args,"quick",False)
     machine = getattr(args,"json",False)
+    listing = getattr(args,"list_cases",False)
+    cases = getattr(args,"case",None)
+    scenarios = getattr(args,"scenarios",False) or bool(cases)
+    if scenarios or listing:
+        from .scenarios import check_scenarios, list_scenarios
+        if (listing and scenarios) or quick or args.deck:
+            raise CheckError("scenario_options",say(
+                "请分开使用 --list-cases、--scenarios 或 --case、--quick 和 --deck。场景检查只读取本地卡表。",
+                "Run the case list, scenarios, quick replay and deck checks separately. Scenarios only use local cards.",
+                "一覧、ケース実行、短縮再生、デッキ確認は別々に実行してください。ケースはローカルのカード情報を使います。"),
+                hook="check")
+        if listing:
+            rows = list_scenarios()
+            if machine:
+                return dict(ok=True,cases=rows)
+            for row in rows:
+                suffix = "  [--cards]" if row["needs_cards"] else ""
+                print(f"{row['name']}  {row['prompt']}  {row['title']}{suffix}")
+            return
+        offline = True
     if offline and args.deck:
         raise CheckError("offline_deck",say("离线检查请去掉 --deck。核验卡组参赛资格需要 --server 和 --ladder。",
                                             "Omit --deck offline. Check eligibility separately with --server and --ladder.",
@@ -444,6 +467,22 @@ def check(args):
         print(say(f"正在自检 {sample}。用 --agent 指定你的程序。",
                   f"Self-test with {sample}. Use --agent to check your program.",
                   f"{sample} で自己テストします。自分のプログラムは --agent で指定してください。"))
+    if scenarios:
+        report = check_scenarios(module,cards=cards,cases=cases)
+        if machine:
+            return dict(report.as_dict(),sample=sample)
+        for result in report.results:
+            if result.ok:
+                print(f"[{say('通过','pass','合格')}] {result.name}  {result.title}  {result.prompt}  {result.reply}")
+            else:
+                error = result.error
+                print(f"[{error['code']}] {result.name}  {result.prompt}  {error['hook']}  {error['hint']}")
+        print(say(f"{report.interface} 场景检查通过 {report.passed} 项，失败 {report.failed} 项。",
+                  f"{report.interface} scenarios passed {report.passed}, failed {report.failed}.",
+                  f"{report.interface} のケースは成功 {report.passed} 件、失敗 {report.failed} 件です。"))
+        if not report.ok:
+            raise SystemExit(1)
+        return
     if quick or machine or offline:
         report = check_agent(module,cards=cards,quick=quick)
         if machine:
@@ -484,6 +523,9 @@ def main():
     tested.add_argument("--agent", help=say("模块名或 .py 路径，默认运行示例", "module or .py path, defaults to the example", "モジュール名か .py パス。省略時はサンプル"))
     tested.add_argument("--offline",action="store_true",help=say("SDK 不连接天梯，忽略 LADDER_URL", "skip server access, ignoring LADDER_URL", "LADDER_URL を無視し、サーバーに接続しません"))
     tested.add_argument("--quick",action="store_true",help=say("先攻和后攻各跑两个回合", "replay two turns from each starting seat", "先攻と後攻それぞれの 2 ターンを再生"))
+    tested.add_argument("--scenarios",action="store_true",help=say("离线逐项测独立决策场景", "run independent decision cases offline", "独立した判断ケースをオフラインで確認"))
+    tested.add_argument("--case",action="append",help=say("按名称运行场景，可重复", "run a named scenario, repeatable", "名前でケースを実行、複数指定可"))
+    tested.add_argument("--list-cases",action="store_true",help=say("列出场景，不加载模型", "list scenarios without loading the model", "モデルを読み込まずにケースを表示"))
     tested.add_argument("--json",action="store_true",help=say("将检查报告以 JSON 写入标准输出", "write a JSON report to stdout", "確認結果を JSON で標準出力に書き出します"))
     tested.add_argument("--cards", type=Path, help=say("本地 cards.cdb，内置录像可省略", "local cards.cdb, optional for the built-in replays", "ローカルの cards.cdb。付属記録では省略可"))
     tested.add_argument("--ladder", choices=["md", "ocg"], help=say("检查卡组时，按哪个天梯的规则", "whose rules the decks are checked by", "デッキをどのラダーの規則で確認するか"))
