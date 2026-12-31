@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 
 from . import __version__
+from .observation import SeatHistory
 from .text import LANGUAGE, say
 
 
@@ -28,7 +29,7 @@ class Lobby:
         if path == "/api/wait":
             # A compatible room can reproduce the joining client's
             # stream in diagnostics even when its own SDK is different.
-            headers["X-Ladder-Observation"] = "3"
+            headers["X-Ladder-Observation"] = str(SeatHistory.projection)
         if body is not None:
             headers["Content-Type"] = "application/json"
         if self.key:

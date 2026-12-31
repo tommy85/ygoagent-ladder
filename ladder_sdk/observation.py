@@ -173,6 +173,22 @@ class SeatHistory:
     reveal or other operation always flushes pending messages in order.
     """
 
+    projection = 4
+
+    @staticmethod
+    def for_trace(projection):
+        """Reconstruct the SDK input of a recorded seat for diagnostics.
+
+        New games and training must use SeatHistory() or public_messages.
+        Projection 3 is an older 1.9.1 preview with different packet contents.
+        """
+        if type(projection) is int:
+            if projection == SeatHistory.projection:
+                return SeatHistory()
+            if projection == 3:
+                return _PreviewHistory()
+        raise ValueError("unknown SDK history projection")
+
     def __init__(self):
         self.pending = []
         # A mixed reveal protects the next shuffle without establishing
@@ -348,6 +364,18 @@ class SeatHistory:
                 self.pending = [pair]
                 return previous
         return [*previous, pair]
+
+
+class _PreviewHistory(SeatHistory):
+    """Projection 3 had the same shuffle barriers, but kept deck addresses,
+    text hints and the two chain timing words. Used for trace checks only.
+    """
+    projection = 3
+
+    def _packet(self, msg, body):
+        if msg in (C.MSG_HINT, C.MSG_SELECT_CHAIN):
+            return msg, bytes(body)
+        return public_message(msg,body)
 
 
 def public_messages(packets):

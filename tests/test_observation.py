@@ -584,8 +584,31 @@ def test_match_wait_advertises_the_observation_contract(monkeypatch):
     monkeypatch.setattr(lobby.urllib.request,"urlopen",lambda request, **kw:request)
     client = lobby.Lobby("http://localhost")
     headers = dict(client._open("/api/wait",{}).header_items())
-    assert headers.get("X-ladder-observation") == "3"
+    assert headers.get("X-ladder-observation") == str(SeatHistory.projection) == "4"
     assert "X-ladder-observation" not in dict(client._open("/api/check",{}).header_items())
+
+
+def test_recorded_preview_is_exact_and_separate_from_live_history():
+    text = C.MSG_HINT, bytes([C.HINT_MESSAGE,1])+words(7)
+    prompt = C.MSG_SELECT_CHAIN, bytes([1,0,0])+words(87,5)
+    rawmove = C.MSG_MOVE, words(0)+bytes([1,1,36,8,1,2,4,8])+words(91)
+    move = C.MSG_MOVE, rawmove[1][:12]+words(0)
+    hidden = C.MSG_MOVE, words(0)+bytes([1,1,0,8,1,2,4,8])+words(0)
+    shuffle = C.MSG_SHUFFLE_DECK, b"\x01"
+    packets = [text,shuffle,rawmove,shuffle,prompt]
+    for version,expected in ((3,[text,move,shuffle,prompt]),(4,[hidden,shuffle,(16,bytes([1])+bytes(10))])):
+        history = SeatHistory.for_trace(version)
+        assert history.projection == version
+        assert [pair for packet in packets for pair in history.feed(*packet)] == expected
+        assert not history.finish()
+    assert list(public_messages(packets)) == expected
+    boundary = [shuffle,text,rawmove,shuffle,prompt]
+    legacy = SeatHistory.for_trace(3)
+    assert [item for packet in boundary for item in legacy.feed(*packet)] == [shuffle,text,move,shuffle,prompt]
+    assert list(public_messages(boundary)) == [hidden,shuffle,(16,bytes([1])+bytes(10))]
+    for bad in (None,True,3.0,"4",2,5):
+        with pytest.raises(ValueError):
+            SeatHistory.for_trace(bad)
 
 
 @pytest.mark.parametrize("owner",[0,1])
