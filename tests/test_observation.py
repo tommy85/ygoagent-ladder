@@ -53,8 +53,8 @@ def test_public_code_uses_the_disclosed_slot_not_the_prompt_index(me, zone, shuf
     assert [v for _, v in calls] == [[0, 0, 0], [456, 123, 123], [0, 0, 0]]
     # A later update to the shared board does not alter the earlier snapshot.
     assert [s.public_code(0) for s, _ in calls] == [0, 456, 0]
-    assert [s.reveals for s, _ in calls] == [(), revealed_cards(C.MSG_CONFIRM_CARDS, show, me), ()]
-    assert [card.code for card in calls[1][0].reveals] == [456, 123, 123]
+    assert [s.reveals for s, _ in calls] == [(), revealed_cards(*public_message(C.MSG_CONFIRM_CARDS, show), me), ()]
+    assert [card.code for card in calls[1][0].reveals] == ([123,123,456] if zone==2 else [456,123,123])
     assert all(card.zone == ("hand" if zone == 2 else "extra") and card.controller == other
                for card in calls[1][0].reveals)
     assert not match.client.board_problems
@@ -433,7 +433,7 @@ def test_unordered_main_group_and_redundant_deck_shuffle(owner):
             assert list(public_messages(batch)) == expected
         assert list(public_messages(expected)) == expected
         assert list(public_messages([first,rest[0],first])) == [rest[0],first]
-    for zone in (C.LOCATION_GRAVE,C.LOCATION_REMOVED,C.LOCATION_EXTRA,C.LOCATION_HAND,C.LOCATION_MZONE):
+    for zone in (C.LOCATION_GRAVE,C.LOCATION_REMOVED,C.LOCATION_EXTRA,C.LOCATION_MZONE):
         body = bytes([1-owner,0,2]) + struct.pack("<I3BI3B",77,owner,zone,3,7,owner,zone,0)
         assert public_message(C.MSG_CONFIRM_CARDS,body) == (C.MSG_CONFIRM_CARDS,body)
     for group in (main_group(owner,[77,7],[1,1]), main_group(owner,[0,7],[1,2])):
@@ -584,7 +584,7 @@ def test_match_wait_advertises_the_observation_contract(monkeypatch):
     monkeypatch.setattr(lobby.urllib.request,"urlopen",lambda request, **kw:request)
     client = lobby.Lobby("http://localhost")
     headers = dict(client._open("/api/wait",{}).header_items())
-    assert headers.get("X-ladder-observation") == str(SeatHistory.projection) == "4"
+    assert headers.get("X-ladder-observation") == str(SeatHistory.projection) == "5"
     assert "X-ladder-observation" not in dict(client._open("/api/check",{}).header_items())
 
 
@@ -606,7 +606,7 @@ def test_recorded_preview_is_exact_and_separate_from_live_history():
     legacy = SeatHistory.for_trace(3)
     assert [item for packet in boundary for item in legacy.feed(*packet)] == [shuffle,text,move,shuffle,prompt]
     assert list(public_messages(boundary)) == [hidden,shuffle,(16,bytes([1])+bytes(10))]
-    for bad in (None,True,3.0,"4",2,5):
+    for bad in (None,True,3.0,"4",2,6):
         with pytest.raises(ValueError):
             SeatHistory.for_trace(bad)
 
@@ -875,3 +875,32 @@ def test_every_packaged_example_is_already_normalized():
         for text in game["messages"]:
             data = bytes.fromhex(text)
             assert public_message(data[0], data[1:]) == (data[0], data[1:])
+
+@pytest.mark.parametrize("owner",[0,1])
+def test_each_hand_disclosure_is_an_independent_set_of_real_slots(owner):
+    from itertools import permutations
+    parts=[struct.pack("<I3B",code,owner,2,i) for code,i in ((45,0),(99,3),(45,5))]
+    msg=C.MSG_CONFIRM_CARDS
+    head=bytes([1-owner,0,3])
+    for order in permutations(parts):
+        original=msg,head+b"".join(order)
+        ordered=msg,head+b"".join(parts)
+        assert public_message(*original)==ordered
+        assert list(public_messages([original,original]))==[ordered,ordered]
+        for version in (3,4):
+            assert list(SeatHistory.for_trace(version).feed(*original))==[original]
+    for row in (parts[1],struct.pack("<I3B",0,owner,2,1),struct.pack("<I3B",44,1-owner,2,1),
+                struct.pack("<I3B",44,owner,16,1)):
+        packet=msg,head+parts[2]+row+parts[1]
+        assert public_message(*packet)==packet
+
+
+@pytest.mark.parametrize("hint",[0,1,2,127,255])
+def test_normal_chain_count_does_not_change_row_identity_or_trigger_windows(hint):
+    rows=struct.pack("<2BI4BI",0,0,123,1,16,7,5,1970)*2
+    raw=bytes([1,2,hint])+bytes(8)+rows
+    clean=(16,bytes([1,2,2 if hint<=2 else hint])+bytes(8)+rows)
+    assert public_message(16,raw)==clean
+    assert list(SeatHistory.for_trace(4).feed(16,raw))==[(16,raw)]
+    for index in (0,1):
+        validate_response(*clean,words(index))

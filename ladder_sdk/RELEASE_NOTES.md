@@ -1,4 +1,4 @@
-# Agent Ladder SDK 1.9.1
+# Agent Ladder SDK 1.9.2
 
 ## 1.8 · 先后手与多选 / Turn choice and selection / 先攻・後攻と複数選択
 
@@ -82,3 +82,10 @@ def choose(state):
     candidates = [state.public_code(i) for i in range(state.n)]
     return policy.select(state, shown, candidates)  # Your model returns a legal index.
 ```
+
+## 1.9.2 · 同批手牌展示 / Simultaneous hand reveals / 同時に公開した手札
+
+- 同一条 31 号消息中，同一位玩家公开的多张手牌按实际手牌格排列。卡号、格号、重复卡、可见方和后续洗切都保留。未知卡、混合玩家、重复格号及分开的展示不会合并。普通非空连锁窗口的提示计数在可确定时与候选数一致。触发窗口的 127 标志、强制发动、候选顺序与响应字节保持原样。
+- 训练和在线推理请同时切换至投影 5。原始消息模型应重新生成特征，避免用历史展示顺序绑定手牌。旧录制按记录中的版本调用 `SeatHistory.for_trace(4)` 或 `SeatHistory.for_trace(3)`。继续使用 `choose(state)` 和 `open_seat(info).answer(messages)`，无需修改返回格式。
+- Projection 5 orders one fully identified hand reveal by its actual hand slots. It keeps every copy, address, recipient and shuffle. Unknown cards, conflicting slots and separate displays keep their boundaries. Ordinary nonempty chain prompts use the candidate count as the display hint where unambiguous. Trigger marker 127, mandatory flags and every response index stay intact. Regenerate raw-message features for training and inference together. For older traces, pass the recorded projection to `SeatHistory.for_trace`. The callback interfaces are unchanged.
+- 投影 5 では同時に公開された同一プレイヤーの手札を手札の位置順に並べます。同名カード、公開先、シャッフルは保持します。通常のチェーン確認では表示用の件数を候補数に合わせます。誘発の 127、強制フラグ、応答番号は維持します。学習と推論の入力を同時に更新し、旧記録には `SeatHistory.for_trace` で当時の投影番号を指定してください。

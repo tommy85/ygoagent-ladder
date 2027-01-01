@@ -1,4 +1,6 @@
-# Agent Ladder SDK 1.9.1 · Inputs and outputs
+# Agent Ladder SDK 1.9.2 · Inputs and outputs
+
+Projection 5 sorts each fully identified hand reveal by slot while keeping each name and address together. It never sorts a selection menu. Ordinary nonempty chain windows use the candidate count as the display priority count. Trigger marker 127 is preserved.
 
 [中文](API.md) · [English](API.en.md) · [日本語](API.ja.md)
 

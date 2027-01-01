@@ -125,7 +125,34 @@ def _idle_menu(body: bytes) -> bytes:
     return body[:-1] + bytes(1)
 
 
+def _hand_group(body: bytes) -> bytes:
+    """One public display has no chronology. Keep its real hand slots,
+    audience and every code including duplicate and alternate prints.
+    """
+    rows = confirmation_records(C.MSG_CONFIRM_CARDS,body)
+    if (len(rows)<2 or not all(code and owner==rows[0][0] and location==C.LOCATION_HAND
+                                for owner,location,_,code in rows)
+            or len({i for _,_,i,_ in rows})!=len(rows)):
+        return body
+    return body[:3]+b"".join(sorted((body[i:i+7] for i in range(3,len(body),7)), key=lambda r:r[-1]))
+
+
 def public_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
+    pair = _v4_message(msg,body)
+    if pair is None:
+        return None
+    msg,body = pair
+    if msg==C.MSG_CONFIRM_CARDS:
+        body = _hand_group(body)
+    elif (msg==C.MSG_SELECT_CHAIN and len(body)>=11 and body[0]<2
+          and 0<body[1]<127 and body[2]<=body[1] and len(body)==11+14*body[1]):
+        # Native 0x7f marks triggers. Other priority counts are display
+        # hints. Never manufacture that marker for a large menu.
+        body = body[:2] + body[1:2] + body[3:]
+    return msg,body
+
+
+def _v4_message(msg: int, body: bytes) -> tuple[int, bytes] | None:
     """Normalize a routed (message id, payload) pair for SDK 1.9.
 
     Use before updating the board. For a model's history, use
@@ -173,7 +200,7 @@ class SeatHistory:
     reveal or other operation always flushes pending messages in order.
     """
 
-    projection = 4
+    projection = 5
 
     @staticmethod
     def for_trace(projection):
@@ -185,6 +212,8 @@ class SeatHistory:
         if type(projection) is int:
             if projection == SeatHistory.projection:
                 return SeatHistory()
+            if projection == 4:
+                return _PublishedHistory()
             if projection == 3:
                 return _PreviewHistory()
         raise ValueError("unknown SDK history projection")
@@ -225,9 +254,11 @@ class SeatHistory:
                 return owner, index, msg
         return None
 
+    normalize = staticmethod(public_message)
+
     def _packet(self, msg, body):
         """Project one packet before either board or policy consumes it."""
-        pair = public_message(msg,body)
+        pair = self.normalize(msg,body)
         if pair is None:
             return None
         msg,body = pair
@@ -366,6 +397,11 @@ class SeatHistory:
         return [*previous, pair]
 
 
+class _PublishedHistory(SeatHistory):
+    projection = 4
+    normalize = staticmethod(_v4_message)
+
+
 class _PreviewHistory(SeatHistory):
     """Projection 3 had the same shuffle barriers, but kept deck addresses,
     text hints and the two chain timing words. Used for trace checks only.
@@ -375,7 +411,7 @@ class _PreviewHistory(SeatHistory):
     def _packet(self, msg, body):
         if msg in (C.MSG_HINT, C.MSG_SELECT_CHAIN):
             return msg, bytes(body)
-        return public_message(msg,body)
+        return _v4_message(msg,body)
 
 
 def public_messages(packets):

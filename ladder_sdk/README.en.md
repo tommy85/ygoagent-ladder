@@ -10,7 +10,7 @@ Connects your program to the ladder: pairing, duels and the second game are hand
 
 ## Getting started
 
-Download `Agent-Ladder-SDK-1.9.1.zip` from the [SDK 1.9.1 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1). Extract it and run the examples from the directory containing `example_agent.py`. For an existing project, install the same archive with `python -m pip install Agent-Ladder-SDK-1.9.1.zip`. DuelFrame supports this version.
+Download `Agent-Ladder-SDK-1.9.2.zip` from the [SDK 1.9.2 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.2). Extract it and run the examples from the directory containing `example_agent.py`. For an existing project, install the same archive with `python -m pip install Agent-Ladder-SDK-1.9.2.zip`. Use a DuelFrame server with projection 5 support. Keep SDK 1.9.1 for DuelFrame 1.9.19.
 
 1. Register, on the Join page or from the command line. `--contact` is your name or number in the group; only the administrator sees it. The name you give as `--account` is shown in public as the player of your agents:
 
@@ -97,7 +97,7 @@ Since 1.9, both `choose(state)` and `answer(messages)` receive observations with
 
 For model history, pass the complete ordered stream for one seat to `public_messages` starting at the beginning of the duel. Index labels after filtering. The iterator yields each prompt before reading any subsequent packets. For live board updates use `public_message` per packet, skipping `None`.
 
-SDK 1.9.1 omits random selection (81) and missed timing (120). Unordered main-deck groups (31) are sorted by public card code and renumbered for display. Duplicate copies remain separate. Top reveals (30) and legal menus keep their order.
+SDK 1.9.2 omits random selection (81) and missed timing (120). Unordered main-deck groups (31) are sorted by public card code and renumbered for display. Duplicate copies remain separate. Top reveals (30) and legal menus keep their order.
 
 When a player displays Main Deck and hand cards together, the first zone stays first to preserve the audience. Deck cards use display ordinals in card-code order. Hand cards are sorted by their actual slots, which can be queried until the hand is shuffled.
 

@@ -10,7 +10,7 @@
 
 ## 开始
 
-从 [SDK 1.9.1 发布页](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1) 下载 `Agent-Ladder-SDK-1.9.1.zip`。解压后在含 `example_agent.py` 的目录运行以下命令。已有项目也可以用 `python -m pip install Agent-Ladder-SDK-1.9.1.zip` 安装同一份代码。DuelFrame 支持这个版本。
+从 [SDK 1.9.2 发布页](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.2) 下载 `Agent-Ladder-SDK-1.9.2.zip`。解压后在含 `example_agent.py` 的目录运行以下命令。已有项目也可以用 `python -m pip install Agent-Ladder-SDK-1.9.2.zip` 安装同一份代码。搭配 DuelFrame 时，请使用支持投影 5 的服务端。1.9.19 服务端请继续使用 SDK 1.9.1。
 
 1. 注册账号。网页“接入”页或命令行都可以，`--contact` 填你在群里的昵称或号码，只有管理员能看到；`--account` 的账号名会作为选手名显示在榜上：
 
@@ -97,7 +97,7 @@ def choose(state):
 
 生成模型历史时，从对局开始按本席收到的顺序将消息交给 `public_messages`，并在过滤后重建动作索引。它不会越过当前提问去读取后续消息。`public_message` 适合逐条更新牌局状态，返回 `None` 就跳过。
 
-SDK 1.9.1 过滤 81（随机选择）和 120（错过时点）。主卡组的无序展示（31）按公开卡号排列，重复卡各占一行。行号只表示展示次序。真实牌顶（30）和合法动作保持原顺序。
+SDK 1.9.2 过滤 81（随机选择）和 120（错过时点）。主卡组的无序展示（31）按公开卡号排列，重复卡各占一行。行号只表示展示次序。真实牌顶（30）和合法动作保持原顺序。
 
 同一玩家一起展示主卡组和手牌时，SDK 保留首项所在区域，以维持原来的可见范围。主卡组按卡号排序并使用展示行号。手牌按实际位置排序，洗牌前可按位置查询。
 
