@@ -1942,3 +1942,48 @@ def test_the_figures_of_each_day(world):
         ("P", 3, 5, ["One"], 2, 16), ("Q", 3, 4, ["two"], 1, 0)]
     assert len(usage.report(path / "data/ladder.sqlite3", 3650, noon)["days"]) == 41
     assert usage.visitor("k", 1, "192.0.2.7") != usage.visitor("k", 2, "192.0.2.7")
+
+
+def test_separate_pool_update_on_open_ladder(world, monkeypatch):
+    from ladder_server import pool_build, archive
+
+    def make(mode, previous, database, seed, revision, now):
+        assert mode=="md" and previous.id=="md-1"
+        raw = json.loads((world[0]/"environments/md.json").read_bytes())
+        raw.update(id="md-second",effective="2027-01-01",source_sha256={"cards.cdb":hashlib.sha256(database.read_bytes()).hexdigest()})
+        body=b"fixture"
+        return json.dumps(raw).encode(),json.dumps(dict(archive=hashlib.sha256(body).hexdigest(),
+            environment=mode,revision=revision,id="f"*64)).encode(),body
+
+    async def body(t):
+        update=lambda mode,status=200:t.post("/api/admin/act",{"action":"pool-update","ladder":mode},status=status)
+        await update("md",401)
+        await t.post("/api/admin/login",{"key":"admin-key"})
+        await update("both",400)
+        a,b=await t.agent("a"),await t.agent("b")
+        match=(await t.pair(a,b))[0]["id"]
+        monkeypatch.setattr(pool_build,"build",make)
+        await update("md")
+        await until(lambda: "md" in t.ladder.pools.busy)
+        assert t.store.season("md")["environment"]=="md-1"
+        assert "ocg" not in t.ladder.pools.busy
+        await update("md")
+        await t.event(match,1,"a",GOOD)
+        await t.event(match,2,"b",GOOD)
+        await until(lambda: not t.ladder.pools.tasks)
+        assert t.store.season("md")["environment"]=="md-second"
+        assert t.store.season("ocg")["environment"]=="ocg-1"
+        assert t.store.one("SELECT COUNT(*) n FROM pool_versions")["n"]==1
+        assert archive.labels(t.store,[match])[0]["environment"]=="md-1"
+        assert (await t.get("/static/duelframe/md/v1/version.json"))["id"]=="f"*64
+        assert (await t.client.get("/static/duelframe/ocg/v1/version.json")).status==404
+        assert (await t.get("/api/admin/overview"))["pools"]["md"]["state"]=="done"
+        assert service.Ladder(t.ladder.config).pools.current("md")[1].id=="md-second"
+        def fail(*args):
+            raise ValueError("source not ready")
+        monkeypatch.setattr(pool_build,"build",fail)
+        await update("ocg")
+        await until(lambda: not t.ladder.pools.tasks)
+        assert t.store.season("ocg")["environment"]=="ocg-1"
+        assert t.ladder.pools.status["ocg"]["state"]=="failed"
+    scenario(world,body)

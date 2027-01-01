@@ -73,6 +73,10 @@ class Environment:
 
 def load_environment(path):
     raw = Path(path).read_bytes()
+    return decode_environment(raw, path)
+
+
+def decode_environment(raw, path="environment"):
     value = json.loads(raw)
     if value.get("schema") != SCHEMA:  # /1 gave one limit and one place in the pool to all cards of a name
         raise ValueError(f"{path}: unknown environment schema, build it again with tools/build_environment.py")

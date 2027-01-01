@@ -97,6 +97,12 @@ note state=running step=fetch detail= stuck= began=now
 
 # what comes from outside is fetched without rights, and only plain files are taken over
 fetched=$work/fetched && install -d -o ladder "$fetched"
+active=$work/active
+install -d -o ladder "$active"
+as_ladder python3 -B "$here/tools/active_pools.py" export "$state/ladder/ladder.sqlite3" "$active"
+shopt -s nullglob
+rules=("$here"/environments/*.json "$active"/*.json)
+shopt -u nullglob
 outside() { (cd "$fetched" && as_ladder env HOME="$fetched" GIT_TERMINAL_PROMPT=0 timeout 900 "$@"); }
 get_library() { rm -rf "$fetched/library" && outside git clone -q --depth 1 "$library" library; }
 get_new() {
@@ -118,7 +124,7 @@ count=$(find "$work/base/script" -name 'c*.lua' | wc -l) rows=$(as_ladder sqlite
 # A newly released card can already be in the season pool while its
 # script still has a temporary number. Never add a card to the pool.
 as_ladder python3 -I "$here/tools/released_scripts.py" --cards "$work/base/cards.cdb" \
-    --scripts "$work/base/script" --pre "$fetched/new" "$here"/environments/*.json >"$work/released" \
+    --scripts "$work/base/script" --pre "$fetched/new" "${rules[@]}" >"$work/released" \
     || fail "could not check released card scripts"
 while read -r source target; do
     [[ $source =~ ^[1-9][0-9]{8}$ && $target =~ ^[1-9][0-9]{0,7}$ ]] || fail "invalid release mapping"
@@ -165,7 +171,7 @@ fi
 
 step=try
 note step=try
-result=$(cd "$work" && as_ladder timeout -k 10 1800 nice "$node" --no-warnings "$here/tools/try_cards.cjs" "$root/engine" "$base" "$work/base" "$state/ladder" "$here"/environments/*.json | tail -1) \
+result=$(cd "$work" && as_ladder timeout -k 10 1800 nice "$node" --no-warnings "$here/tools/try_cards.cjs" "$root/engine" "$base" "$work/base" "$state/ladder" "${rules[@]}" | tail -1) \
     || fail "${result:-the trial gave no result, exit code $?}"
 echo "$result"
 rm -rf "$base.new"
@@ -180,6 +186,10 @@ sync -f "$base.new"  # else a loss of power could keep the exchange and lose the
 step=wait
 note step=wait
 drain
+install -d -o ladder "$work/recheck"
+as_ladder python3 -B "$here/tools/active_pools.py" export "$state/ladder/ladder.sqlite3" "$work/recheck"
+diff -qr "$active" "$work/recheck" || fail "the active pool changed during validation"
+as_ladder python3 -B "$here/tools/active_pools.py" check "$base.new/cards.cdb" "$active" || fail "the current season would lose scripts"
 step=restart
 note step=restart
 stopped=1

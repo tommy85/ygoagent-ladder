@@ -142,7 +142,7 @@ class Admin:
                                       "(SELECT COUNT(*) FROM matches m WHERE m.season=s.id AND m.status='void') AS void "
                                       "FROM seasons s ORDER BY s.id DESC"),
             "themes": self.ladder.kinds.text(), "themes_changed": self.ladder.kinds.changed.exists(),
-            "environments": environments, "cards": self.cards(), "log": list(self.recent.lines)[::-1]})
+            "environments": environments, "pools": self.ladder.pools.describe(), "cards": self.cards(), "log": list(self.recent.lines)[::-1]})
 
     async def usage(self, request):
         self.allow(request)
@@ -192,6 +192,8 @@ class Admin:
             self.ladder.set_switch("PAUSE", action == "pause")
         elif action in ("approve-all", "approve-each"):
             self.ladder.set_switch("AUTO_APPROVE", action == "approve-all")
+        elif action == "pool-update":
+            self.ladder.pools.request(body.get("ladder"))
         elif action == "cards-update":  # a system service sees the file and does it
             self.ladder.set_switch("UPDATE_CARDS", True)
         elif action in ("cards-auto", "cards-by-hand"):

@@ -84,7 +84,9 @@ class Full(Exception):
 def labels(store, matches, now=None):
     """One dict for each game of these matches that has a replay, in the order of the matches. A match that was
     declared void, or is not over, has its lines too, and says so: every replay that is kept has a line."""
-    rows = store.all("SELECT m.*, s.ladder, s.number, s.environment FROM matches m JOIN seasons s ON s.id=m.season "
+    rows = store.all("SELECT m.*, s.ladder, s.number, COALESCE((SELECT v.environment FROM pool_boundaries v "
+                     "WHERE v.season=m.season AND v.last_match>=m.id ORDER BY v.last_match LIMIT 1),s.environment) AS environment "
+                     "FROM matches m JOIN seasons s ON s.id=m.season "
                      "WHERE m.id IN (SELECT value FROM json_each(?)) ORDER BY m.id", json.dumps(list(matches)))
     entries, decks, types = {}, {}, {}
 

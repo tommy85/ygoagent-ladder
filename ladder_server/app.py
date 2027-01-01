@@ -24,6 +24,7 @@ from PIL import Image
 
 from . import archive, decks, notify, pairing, rating, replays, sdk, usage
 from .admin import Admin
+from .pools import Pools
 from .decks import Refused
 from .kinds import Kinds
 from .store import CHOOSERS, GAMES, Store
@@ -166,6 +167,7 @@ class Ladder:
         self.wishes = {}  # slot in the queue: "never" or "only", if it asked for no sparring partner or for nobody else
         self.tables = {}  # (season, ranking): (when, answer)
         self.counts = Counter()  # what usage.py reads, until tally() writes it down
+        self.pools = Pools(self)
         self.admin = Admin(self, config["admin_key"])
         for name in ("replays", "art"):
             (self.data / name).mkdir(parents=True, exist_ok=True)
@@ -366,6 +368,11 @@ class Ladder:
             deck = self.store.next_deck(entry["id"], body.get("deck"))
             environment = self.environments[self.store.season(entry["ladder"])["environment"]]
             problems = decks.check(json.loads(deck["cards"]), environment, self.cards)  # again, right before the match
+            if problems and not body.get("deck"):
+                for alternative in self.store.all("SELECT * FROM decks WHERE entry=? ORDER BY used,id", entry["id"]):
+                    if not decks.check(json.loads(alternative["cards"]), environment, self.cards):
+                        deck, problems = alternative, []
+                        break
             if problems:
                 raise self.illegal([tuple(f"{deck['name']}: {text}" for text in problem) for problem in problems])
             if body.get("turn"):  # since SDK 1.8: the agent's pick_turn, over what the deck's file says
@@ -576,6 +583,8 @@ class Ladder:
             queue = self.queue_now()
             for slot, (entry, deck, _, future) in self.waiting.items():
                 left = self.left(entry, load, held)
+                if entry["ladder"] in self.pools.busy:
+                    continue
                 if left > 0 and entry["season"] in seasons and not future.done() and self.resting.get(slot, 0) <= now:
                     games = self.store.one("SELECT games FROM entries WHERE id=?", entry["id"])["games"]
                     candidates[entry["season"]].append(pairing.Waiting(
@@ -1167,6 +1176,7 @@ class Ladder:
         tasks = [asyncio.create_task(self.loop(step, seconds)) for step, seconds in
                  ((self.pair, 1), (self.watch, 5), (self.seasons, 10), (self.pictures, 10), (self.accounts, 60), (self.tally, 60))]
         yield
+        tasks.extend(self.pools.tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1179,6 +1189,7 @@ class Ladder:
         app.add_routes([
             web.get("/", self.page),
             web.get("/files/{name}", self.files),
+            web.get("/static/duelframe/{mode}/v1/{file}", self.pools.file),
             web.static("/static", Path(self.config["web"]) / "static"),
             web.post("/api/register", self.register),
             web.post("/api/check", self.check_decks),

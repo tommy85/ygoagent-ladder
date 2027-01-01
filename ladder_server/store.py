@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS tallies(season INTEGER NOT NULL REFERENCES seasons(id
   PRIMARY KEY(season, first, first_kind, second, second_kind, ceded)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS tallies_by_second ON tallies(season, second, second_kind, first, first_kind, wins, draws, games);
 CREATE TABLE IF NOT EXISTS archived(folder INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, removed REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS pool_versions(
+  ladder TEXT NOT NULL, revision INTEGER NOT NULL, environment TEXT NOT NULL UNIQUE,
+  rules BLOB NOT NULL, manifest BLOB NOT NULL, digest TEXT NOT NULL, archive TEXT NOT NULL,
+  payload BLOB NOT NULL, published REAL NOT NULL, PRIMARY KEY(ladder,revision));
+CREATE TABLE IF NOT EXISTS pool_boundaries(
+  season INTEGER NOT NULL REFERENCES seasons(id), last_match INTEGER NOT NULL,
+  environment TEXT NOT NULL, PRIMARY KEY(season,last_match));
 CREATE TABLE IF NOT EXISTS counts(day INTEGER NOT NULL, what TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL,
   PRIMARY KEY(day, what, who)) WITHOUT ROWID;
 """  # tallies: the finished matches added up, so that no page and no rating reads them all. It can always be made again
